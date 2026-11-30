@@ -14,7 +14,7 @@ Slack stream (`LENDING_REPLIES_CHANNEL`, #lead-alerts) within 2 minutes, tagged 
 | Other GHL message (Facebook, Instagram, web chat) | same webhook | `lending.inbox_events` | none: triage line only |
 | Instantly reply | `POST /webhooks/lending/instantly` (P1.3, unchanged) | `lending.instantly_replies` | `instantly_email` |
 | Missed inbound call (GHL) | `POST /webhooks/lending/ghl-missed-call`, direction incoming | `lending.inbox_events` | `ghl_sms` with consent, else a `ghl_task` call-back |
-| Missed inbound call (BatchDialer) | CDR poller, inbound zero-second call on a lending campaign | `lending.inbox_events` | same as above |
+| Missed inbound call (BatchDialer) | CDR poller, inbound zero-second call on a lending campaign, or with no lending campaign from one of our leads (a callback) | `lending.inbox_events` | same as above |
 
 **Not connected, by the client's answer to question 1 (27 Nov):** HubSpot and Salesmsg (Backflip systems, never added),
 Gmail and Hunter (not in NDL's setup yet). Adding one later is one adapter that builds an `InboundItem` and calls
@@ -30,7 +30,7 @@ Done-when is shown on the channels above.
 - **Josh is mentioned (`<@id>` for each `LENDING_CORA_APPROVER_USER_IDS`) on deal lines only**, Instantly included. No
   new Slack scope is needed; he must be a member of the replies channel for it to notify him.
 - **Cards** are Approve / Revise / Reject drafts, never auto-sent: they carry no template version, so they never
-  graduate to standing auto-send. Dead items get the line only. A stop request gets no card.
+  graduate to standing auto-send. Dead items get the line only. A stop request gets no card; if its opt-out cannot be recorded it stays pending as a stop and is retried every sweep (never dropped), with a "NOT suppressed" alert in the replies channel after 5 attempts, re-posted until Slack takes it.
 - A **stop** is opted out at once through `compliance.propagate_opt_out`: a stop phrase in a GHL email or text by the
   webhook (the address for an email, the texting phone for a text), wording only the model catches by the sweep. The
   reply agent's own "we won't text you again" message opts that phone out too and never gets a card. A text that is just a stop word (STOP, "please stop") is left

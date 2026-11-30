@@ -92,3 +92,42 @@ def test_no_lead_lookup_without_an_outside_dnc(monkeypatch, processed):
     monkeypatch.setattr(cdr_poll, "known_lead_phones", lambda db, phones: lookups.append(phones) or set())
     cdr_poll.ingest(MagicMock(), [_cdr(8, direction="in", campaign={"id": 999})], only_changed=False)
     assert lookups == []
+
+
+# ── Missed inbound calls for the unified inbox (R1 1.5) ──────────────────────
+
+@pytest.fixture
+def missed(monkeypatch, processed):
+    recorded = []
+    monkeypatch.setattr(cdr_poll, "_record_missed_inbound", lambda db, ev: recorded.append(ev.call_id))
+    return recorded
+
+
+def test_a_known_lead_calling_back_with_no_campaign_and_no_answer_reaches_the_inbox(monkeypatch, missed):
+    """Review (PR #488) finding 2: a lead calling back has no campaign; the missed call is still recorded."""
+    monkeypatch.setattr(cdr_poll, "known_lead_phones", lambda db, phones: {"+18135550142"})
+    cdr_poll.ingest(MagicMock(), [_cdr(8, direction="in", duration=0, campaign={})], only_changed=False)
+    assert missed == ["8"]
+
+
+def test_an_unknown_caller_with_no_lending_campaign_is_not_admitted(monkeypatch, missed):
+    monkeypatch.setattr(cdr_poll, "known_lead_phones", lambda db, phones: set())
+    cdr_poll.ingest(MagicMock(), [_cdr(8, direction="in", duration=0, campaign={"id": 999})], only_changed=False)
+    assert missed == []
+
+
+def test_a_missed_call_in_a_lending_campaign_needs_no_lead_lookup(monkeypatch, missed):
+    lookups = []
+    monkeypatch.setattr(cdr_poll, "known_lead_phones", lambda db, phones: lookups.append(phones) or set())
+    cdr_poll.ingest(MagicMock(), [_cdr(8, direction="in", duration=0)], only_changed=False)
+    assert missed == ["8"] and lookups == []
+
+
+def test_a_failed_lead_lookup_admits_only_lending_campaign_calls(monkeypatch, missed):
+    def broken(db, phones):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(cdr_poll, "known_lead_phones", broken)
+    cdr_poll.ingest(MagicMock(), [_cdr(8, direction="in", duration=0, campaign={}),
+                                  _cdr(9, direction="in", duration=0)], only_changed=False)
+    assert missed == ["9"]

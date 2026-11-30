@@ -171,6 +171,26 @@ def _outside_dnc_events(db, parsed: list[DialerCallEvent], campaigns: frozenset[
     return kept
 
 
+def _missed_inbound_events(db, parsed: list[DialerCallEvent], campaigns: frozenset[str],
+                           recorded_ids: set[str]) -> list[DialerCallEvent]:
+    """R1 1.5: inbound calls nobody talked to that belong in the inbox. A call in a lending campaign always; one with
+    no lending campaign (a lead calling back has none) only when the number is one of our leads, so an unrelated
+    caller on a shared BatchDialer account is never admitted."""
+    missed = [ev for ev in parsed if ev.direction == "inbound" and not (ev.duration or 0)
+              and ev.call_id not in recorded_ids]
+    outside = [ev for ev in missed if ev.campaign_id not in campaigns]
+    if not outside:
+        return missed
+    phones = {ev.call_id: normalize(ev.phone) if ev.phone else None for ev in outside}
+    try:
+        known = known_lead_phones(db, sorted({p for p in phones.values() if p}))
+    except Exception as exc:  # class only: SQL errors embed bound params (phones)
+        db.rollback()
+        logger.error("[lending] lead lookup for outside-campaign missed calls failed: %s", type(exc).__name__)
+        known = set()
+    return [ev for ev in missed if ev.campaign_id in campaigns or phones.get(ev.call_id) in known]
+
+
 def ingest(db, items: list[dict], *, only_changed: bool) -> IngestStats:
     stats = IngestStats(seen=len(items))
     campaigns = lending_campaign_ids()
@@ -188,10 +208,8 @@ def ingest(db, items: list[dict], *, only_changed: bool) -> IngestStats:
             except Exception as exc:  # consent capture must never stop ingestion
                 db.rollback()
                 logger.error("[lending] CDR %s inbound consent failed: %s", ev.call_id, type(exc).__name__)
-    for ev in parsed:
-        if (ev.campaign_id in campaigns and ev.direction == "inbound" and not (ev.duration or 0)
-                and ev.call_id not in recorded_ids):
-            _record_missed_inbound(db, ev)
+    for ev in _missed_inbound_events(db, parsed, campaigns, recorded_ids):
+        _record_missed_inbound(db, ev)
     if only_changed:
         pending = _changed(db, events)
         stats.skipped = len(events) - len(pending)

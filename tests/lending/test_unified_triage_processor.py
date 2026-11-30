@@ -61,8 +61,9 @@ class FakeSession:
     def execute(self, stmt, params=None):
         sql = str(stmt)
         self.executed.append((sql, params or {}))
-        if "FOR UPDATE SKIP LOCKED" in sql:
-            return _Result(self.rows)
+        if "FOR UPDATE SKIP LOCKED" in sql:  # one item per claim, never one this run already took
+            seen = set((params or {}).get("seen", ()))
+            return _Result([r for r in self.rows if r["id"] not in seen][:1])
         if "INSERT INTO lending.cora_inbox" in sql:
             return _Result(scalar=1)
         return _Result()
@@ -474,3 +475,55 @@ def test_a_text_keeps_its_own_card_per_message():
     proc, _, calls = build([row(id=7), row(id=8, dedup_key="ghl_msg:m-2")], FakeModel(SMS_DEAL, SMS_DEAL))
     proc.run()
     assert [d["idempotency_key"] for d in calls.enqueued] == ["inbox_event:7", "inbox_event:8"]
+
+
+# ── Review (PR #488): durable stop requests, one item per transaction ────────
+
+def _boom(db, **kw):
+    raise RuntimeError("db down")
+
+
+def test_a_stop_request_past_the_attempt_limit_is_never_failed_and_stays_a_stop(monkeypatch):
+    """Finding 1: a stop whose opt-out keeps failing stays pending as intent 'stop', not 'failed'."""
+    monkeypatch.setattr(unified_triage, "propagate_opt_out", _boom)
+    proc, session, calls = build([row(attempts=MAX_ATTEMPTS - 1)], FakeModel(STOP))
+    proc.run()
+    assert session.params("intent = 'stop' WHERE id")
+    assert not session.params("THEN 'failed'")  # the attempt-limit update that marks an item failed
+    assert session.params("SET triage_posted_at = now() WHERE id") == [{"id": 7}]  # Slack took the alert
+
+
+def test_a_refused_stop_alert_is_posted_again_and_the_retry_skips_the_model(monkeypatch):
+    """Finding 1: the alert is retried until Slack takes it; a pending stop is not classified again."""
+    monkeypatch.setattr(unified_triage, "propagate_opt_out", _boom)
+    proc, session, calls = build([row(attempts=MAX_ATTEMPTS - 1)], FakeModel(STOP), posted=False)
+    proc.run()
+    assert "NOT suppressed" in calls.triage[0] and not session.params("SET triage_posted_at = now() WHERE id")
+    model = FakeModel()  # no answers: a model call would fail the test
+    proc, session, calls = build([row(attempts=MAX_ATTEMPTS, intent="stop", triage_posted_at=None)], model)
+    proc.run()
+    assert model.calls == [] and "NOT suppressed" in calls.triage[0]
+    assert session.params("SET triage_posted_at = now() WHERE id") == [{"id": 7}]
+
+
+def test_a_pending_stop_is_suppressed_once_the_opt_out_works(monkeypatch):
+    opted = []
+    monkeypatch.setattr(unified_triage, "propagate_opt_out", lambda db, **kw: opted.append(kw) or 5)
+    proc, session, calls = build([row(attempts=MAX_ATTEMPTS + 3, intent="stop", triage_posted_at=NOW)], FakeModel())
+    proc.run()
+    assert len(opted) == 1 and "opted out everywhere (opt-out event 5)" in calls.triage[0]
+    assert session.params("SET status = 'done'")[0]["intent"] == "stop"
+
+
+def test_the_claim_takes_a_pending_stop_past_the_attempt_limit():
+    assert "attempts < :max_attempts OR intent = 'stop'" in str(unified_triage._CLAIM)
+
+
+def test_each_item_is_claimed_in_its_own_transaction():
+    """Finding 3: one item per claim, committed before the next claim, so its lock is never released early."""
+    proc, session, _ = build([row(id=1), row(id=2)], FakeModel(DEAD, DEAD))
+    proc.run()
+    claims = [p for sql, p in session.executed if "FOR UPDATE SKIP LOCKED" in sql]
+    assert "LIMIT 1" in str(unified_triage._CLAIM) and "LIMIT :limit" not in str(unified_triage._CLAIM)
+    assert [c["seen"] for c in claims] == [[], [1], [1, 2]]  # two items, then nothing left
+    assert session.commits == 2  # one commit per item, each before the next claim
