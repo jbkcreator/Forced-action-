@@ -1,5 +1,5 @@
 {
-  "_note": "Shaped from the field paths returned by ATTOM /property/expandedprofile in the 26 Nov 2026 trial call (summary.yearBuilt, assessment.tax.taxAmt/taxYear, lot.zoningType/siteZoningIdent). Synthetic values, no key, no personal data. Replace with a recorded response after the first approved live call.",
+  "_note": "Shaped from the field paths returned by ATTOM /property/expandedprofile in the 26 Nov 2026 trial call (summary.yearBuilt, assessment.tax.taxAmt/taxYear, lot.zoningType/siteZoningIdent). Synthetic values, no key, no personal data. The 30 Nov recorded call (expandedprofile_recorded_city_hall.json) confirmed summary.yearBuilt and lot.siteZoningIdent; the tax fields are still unverified (that parcel is tax-exempt).",
   "status": {"version": "1.0.0", "code": 0, "msg": "SuccessWithResult", "total": 1},
   "property": [
     {

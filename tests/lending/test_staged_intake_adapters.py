@@ -1,8 +1,8 @@
 """R1 1.8 staged intake live adapters on recorded or shaped fixtures (seam 3). No network, no browser, no model.
 
 - Sunbiz: the parser's recorded detail pages (``tests/fixtures/sunbiz``) -> standing.
-- ATTOM: ``tests/fixtures/attom/expandedprofile_fl.json`` (shaped from the field paths seen in the 26 Nov trial
-  call; no key, no personal data; replace with a recorded response after the first approved live call).
+- ATTOM: ``expandedprofile_recorded_city_hall.json`` (recorded 30 Nov trial call, public tax-exempt parcel) and
+  ``expandedprofile_fl.json`` (shaped, for the tax fields an exempt parcel does not return).
 - Contract reader: a fake Claude router answer.
 - The staging guard.
 """
@@ -84,6 +84,13 @@ def test_attom_profile_maps_year_tax_and_zoning() -> None:
     assert url.endswith("/property/expandedprofile")
     assert kwargs["params"] == {"address1": "123 Oak St", "address2": "Tampa, FL 33602"}
     assert kwargs["headers"]["apikey"] == "test-key" and kwargs["timeout"] > 0
+
+
+def test_attom_recorded_response_maps_year_and_zoning_and_an_exempt_parcel_has_no_tax() -> None:
+    body = json.loads((FIXTURES / "attom" / "expandedprofile_recorded_city_hall.json").read_text())
+    facts = _attom(200, body, []).lookup("315 E Kennedy Blvd, Tampa, FL 33602")
+    assert facts.found and facts.year_built == 1922 and facts.zoning == "CBD-1"
+    assert facts.tax_amount is None and facts.tax_year is None
 
 
 def test_attom_missing_sections_are_none() -> None:
