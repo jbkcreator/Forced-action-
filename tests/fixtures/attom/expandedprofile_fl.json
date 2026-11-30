@@ -1,0 +1,13 @@
+{
+  "_note": "Shaped from the field paths returned by ATTOM /property/expandedprofile in the 26 Nov 2026 trial call (summary.yearBuilt, assessment.tax.taxAmt/taxYear, lot.zoningType/siteZoningIdent). Synthetic values, no key, no personal data. Replace with a recorded response after the first approved live call.",
+  "status": {"version": "1.0.0", "code": 0, "msg": "SuccessWithResult", "total": 1},
+  "property": [
+    {
+      "identifier": {"attomId": 100000001, "apn": "A-00-00-00-000-000000-00000.0"},
+      "address": {"line1": "123 OAK ST", "line2": "TAMPA, FL 33602"},
+      "summary": {"propClass": "Single Family Residence / Townhouse", "yearBuilt": 1987},
+      "lot": {"zoningType": "Residential", "siteZoningIdent": "RS-60"},
+      "assessment": {"tax": {"taxAmt": 3412.18, "taxYear": 2025}}
+    }
+  ]
+}

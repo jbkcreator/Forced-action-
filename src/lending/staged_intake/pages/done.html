@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Next Deal Lending · Thank you{% endblock %}
+{% block content %}
+<h1>Thank you</h1>
+<p class="lead">{% if will_contact %}We'll be in touch shortly about your deal.{% else %}We received your details.{% endif %}
+  Questions? Call <a href="tel:+16562211100">(656) 221-1100</a>.</p>
+{% endblock %}
+{% block footer_name %}Next Deal Lending{% endblock %}

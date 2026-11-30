@@ -2464,3 +2464,117 @@ class LendingClayEnrichment(LendingBase):
         CheckConstraint("status IN ('pending', 'found', 'not_found')", name="ck_lending_clay_enrichments_status"),
         Index("ix_lending_clay_enrichments_requested_at", "requested_at"),
     )
+
+
+# R1 1.8: BIGINT in PostgreSQL, INTEGER on SQLite so the intake tests' create_all gets a rowid primary key.
+_INTAKE_ID = BigInteger().with_variant(Integer, "sqlite")
+
+
+class LendingIntakeApplication(LendingBase):
+    """R1 1.8: one borrower application through the staged intake (``src.lending.staged_intake``).
+
+    ``answers`` is a JSON object of the Stage 1 and Stage 2 answers (an unknown answer is absent or null). Stage 1
+    submit creates the website lead (``web_lead_id``) through the existing web-lead path; a wholesaler's buyer link
+    starts the row as a ``draft`` with ``partner_id`` set. Times are always written by the application, never by the
+    database, so the same SQL runs on SQLite in tests."""
+
+    __tablename__ = "intake_applications"
+
+    id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
+    stage: Mapped[str] = mapped_column(String(10), nullable=False, default="draft")
+    purpose: Mapped[Optional[str]] = mapped_column(String(20))
+    refi_kind: Mapped[Optional[str]] = mapped_column(String(20))
+    answers: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    partner_id: Mapped[Optional[int]] = mapped_column(BigInteger)  # the wholesaler whose buyer link started it
+    web_lead_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+    stage1_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    stage2_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("stage IN ('draft', 'stage1', 'stage2')", name="ck_lending_intake_applications_stage"),
+        Index("ix_lending_intake_applications_web_lead_id", "web_lead_id"),
+    )
+
+
+class LendingIntakeToken(LendingBase):
+    """R1 1.8: a link token for one application, hash only. ``resume`` = the save-and-resume link (asks the phone's
+    last four digits), ``session`` = the hidden token that carries the borrower to Stage 2, ``buyer`` = a wholesaler's
+    one-time buyer link."""
+
+    __tablename__ = "intake_tokens"
+
+    id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(10), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    wrong_tries: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    __table_args__ = (
+        CheckConstraint("purpose IN ('resume', 'session', 'buyer')", name="ck_lending_intake_tokens_purpose"),
+        Index("ix_lending_intake_tokens_application_id", "application_id"),
+    )
+
+
+class LendingIntakeLookup(LendingBase):
+    """R1 1.8: one background lookup per application and kind (sunbiz / parcel / contract), run by the intake sweep
+    with retry and backoff. ``result`` is JSON; ``live_call_at`` marks a paid call, counted toward the daily cap."""
+
+    __tablename__ = "intake_lookups"
+
+    id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    live_call_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    result: Mapped[Optional[str]] = mapped_column(Text)
+    last_error: Mapped[Optional[str]] = mapped_column(String(200))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("application_id", "kind", name="uq_lending_intake_lookups_application_kind"),
+        CheckConstraint("kind IN ('sunbiz', 'parcel', 'contract')", name="ck_lending_intake_lookups_kind"),
+        CheckConstraint("status IN ('pending', 'running', 'ready', 'failed', 'skipped')",
+                        name="ck_lending_intake_lookups_status"),
+        Index("ix_lending_intake_lookups_due", "status", "next_attempt_at"),
+    )
+
+
+class LendingIntakeUpload(LendingBase):
+    """R1 1.8: the purchase contract a borrower (or the wholesaler, on a buyer link) attached. Scanned by the 1.7
+    injection scan before any reader opens it; a quarantined file is never sent to the AI reader."""
+
+    __tablename__ = "intake_uploads"
+
+    id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    original_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    stored_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    quarantine_status: Mapped[Optional[str]] = mapped_column(String(12))
+    quarantine_reason: Mapped[Optional[str]] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    __table_args__ = (Index("ix_lending_intake_uploads_application_id", "application_id"),)
+
+
+class LendingIntakeLookupCache(LendingBase):
+    """R1 1.8: a Sunbiz or parcel answer by normalized LLC name / address, so the same LLC or address is never looked
+    up twice inside the cache window (``config.lending_staged_intake``)."""
+
+    __tablename__ = "intake_lookup_cache"
+
+    kind: Mapped[str] = mapped_column(String(10), primary_key=True)
+    cache_key: Mapped[str] = mapped_column(String(250), primary_key=True)
+    result: Mapped[str] = mapped_column(Text, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)

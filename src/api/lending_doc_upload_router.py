@@ -81,7 +81,8 @@ router = APIRouter(prefix="/api/lending/docs", tags=["lending-docs"])
 _LENDING_DIR = Path(__file__).resolve().parents[1] / "lending"
 RATE_LIMIT_SCOPE = "lending_doc_upload"
 # The borrower's upload token and an admin's view token are both credentials; the staff paths carry none.
-_TOKEN_IN_PATH = re.compile(r"(/api/lending/docs/(?:view/)?)(?!staff/)[^/\s?\"]+")
+# R1 1.8: the staged intake's resume and buyer links carry a token in the path too.
+_TOKEN_IN_PATH = re.compile(r"(/api/lending/docs/(?:view/)?|/api/lending/apply/(?:resume|r)/)(?!staff/)[^/\s?\"]+")
 VIEW_RATE_LIMIT_SCOPE = "lending_doc_view"
 STAFF_RATE_LIMIT_SCOPE = "lending_staff_api"
 _LEAD_REF = re.compile(r"^(web_lead|lendingflow_lead|contact):(\d+)$")
@@ -95,7 +96,8 @@ _VIEW_REFUSED_MESSAGES = {
 
 
 def redact_upload_tokens(value: str) -> str:
-    """``/api/lending/docs/<token>/upload`` -> ``/api/lending/docs/[…]/upload``: the token is the borrower's key."""
+    """``/api/lending/docs/<token>/upload`` -> ``/api/lending/docs/[…]/upload`` (and the intake's
+    ``/api/lending/apply/resume|r/<token>``): the token is the borrower's key."""
     return _TOKEN_IN_PATH.sub(r"\1[…]", value)
 
 

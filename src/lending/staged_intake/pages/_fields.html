@@ -1,0 +1,47 @@
+{# One input per config Field (config.lending_staged_intake). values = stored answers, suggested = contract readings. #}
+{% macro field_input(spec, values, suggested={}) -%}
+  {%- set raw = values.get(spec.key) -%}
+  {%- set from_contract = raw is none and spec.key in suggested -%}
+  {%- set value = suggested[spec.key] if from_contract else raw -%}
+  <label for="f-{{ spec.key }}">{{ spec.label }}{% if from_contract %} <span class="hint">· From your contract, please check</span>{% endif %}</label>
+  {%- if spec.kind == "select" %}
+  <select id="f-{{ spec.key }}" name="{{ spec.key }}"{% if spec.required %} required{% endif %}>
+    <option value="">Choose…</option>
+    {% for option, label in spec.options %}<option value="{{ option }}"{% if value == option %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  {%- elif spec.kind == "textarea" %}
+  <textarea id="f-{{ spec.key }}" name="{{ spec.key }}" maxlength="2000">{{ value or "" }}</textarea>
+  {%- elif spec.kind == "money" %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ value | money }}" class="money" inputmode="numeric" placeholder="$"{% if spec.required %} required{% endif %}>
+  {%- elif spec.kind == "int" %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ '' if value is none else value }}" type="number" min="0" inputmode="numeric">
+  {%- else %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ value or '' }}"{% if spec.kind == "email" %} type="email" autocomplete="email"{% elif spec.kind == "tel" %} type="tel" inputmode="tel" autocomplete="tel"{% else %} autocomplete="off"{% endif %}{% if spec.required %} required{% endif %}>
+  {%- endif %}
+  {%- if spec.hint %}<div class="hint">{{ spec.hint }}</div>{% endif %}
+{%- endmacro %}
+
+{% macro errors_box(errors) -%}
+{% if errors %}<div class="errors" role="alert">{% for error in errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
+{%- endmacro %}
+
+{% macro money_script() -%}
+<script>
+(function () {
+  var format = function (input) {
+    var digits = input.value.replace(/[^0-9]/g, "");
+    input.value = digits ? "$" + Number(digits).toLocaleString("en-US") : "";
+  };
+  document.querySelectorAll("input.money").forEach(function (input) {
+    input.addEventListener("input", function () { format(input); });
+  });
+  document.querySelectorAll("form[data-lock]").forEach(function (form) {
+    form.addEventListener("submit", function () {
+      setTimeout(function () {
+        form.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = true; });
+      }, 0);
+    });
+  });
+})();
+</script>
+{%- endmacro %}

@@ -1,0 +1,171 @@
+"""R1 1.8 staged intake live adapters on recorded or shaped fixtures (seam 3). No network, no browser, no model.
+
+- Sunbiz: the parser's recorded detail pages (``tests/fixtures/sunbiz``) -> standing.
+- ATTOM: ``tests/fixtures/attom/expandedprofile_fl.json`` (shaped from the field paths seen in the 26 Nov trial
+  call; no key, no personal data; replace with a recorded response after the first approved live call).
+- Contract reader: a fake Claude router answer.
+- The staging guard.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.lending.staged_intake import contract_reader, parcel_lookup, sunbiz_lookup
+from src.lending.staged_intake.ports import LookupFailed
+from src.scrappers.sunbiz.parser import parse_sunbiz_detail
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+
+
+def _snapshot(name: str):
+    return parse_sunbiz_detail((FIXTURES / "sunbiz" / name).read_text(encoding="utf-8", errors="ignore"))
+
+
+# -- Sunbiz -----------------------------------------------------------------------------------------
+
+def test_an_active_llc_maps_to_active_with_its_people() -> None:
+    result = sunbiz_lookup.result_from_snapshot(_snapshot("active_member_managed.html"))
+    assert result.standing == "ACTIVE" and result.doc_number == "L21000123456"
+    assert result.filing_date == "2021-03-15" and len(result.officers) == 2
+    assert set(result.officers[0]) == {"name", "title"}
+
+
+def test_a_dissolved_llc_maps_to_inactive() -> None:
+    result = sunbiz_lookup.result_from_snapshot(_snapshot("dissolved_llc.html"))
+    assert result.standing == "INACTIVE" and result.raw_status == "INACTIVE"
+
+
+def test_no_exact_match_is_not_found() -> None:
+    assert sunbiz_lookup.result_from_snapshot(None).standing == "NOT_FOUND"
+
+
+def test_an_unreadable_page_is_a_retryable_failure() -> None:
+    with pytest.raises(LookupFailed):
+        sunbiz_lookup.result_from_snapshot(_snapshot("garbage_html.html"))
+
+
+def test_a_browser_error_is_a_retryable_failure(monkeypatch) -> None:
+    async def broken(name: str):
+        raise TimeoutError("portal slow")
+
+    monkeypatch.setattr(sunbiz_lookup, "_search", broken)
+    with pytest.raises(LookupFailed, match="Sunbiz search failed"):
+        sunbiz_lookup.PlaywrightSunbiz().lookup("Oak Holdings LLC")
+
+
+# -- ATTOM ------------------------------------------------------------------------------------------
+
+class _Response:
+    def __init__(self, status: int, body: dict) -> None:
+        self.status_code, self._body = status, body
+
+    def json(self) -> dict:
+        return self._body
+
+
+def _attom(status: int, body: dict, calls: list) -> parcel_lookup.AttomParcel:
+    def get(url, **kwargs):
+        calls.append((url, kwargs))
+        return _Response(status, body)
+
+    return parcel_lookup.AttomParcel("test-key", http_get=get)
+
+
+def test_attom_profile_maps_year_tax_and_zoning() -> None:
+    body = json.loads((FIXTURES / "attom" / "expandedprofile_fl.json").read_text())
+    calls: list = []
+    facts = _attom(200, body, calls).lookup("123 Oak St, Tampa, FL 33602")
+    assert facts.found and facts.year_built == 1987 and facts.tax_amount == 3412.18 and facts.tax_year == 2025
+    assert facts.zoning == "RS-60"
+    url, kwargs = calls[0]
+    assert url.endswith("/property/expandedprofile")
+    assert kwargs["params"] == {"address1": "123 Oak St", "address2": "Tampa, FL 33602"}
+    assert kwargs["headers"]["apikey"] == "test-key" and kwargs["timeout"] > 0
+
+
+def test_attom_missing_sections_are_none() -> None:
+    facts = _attom(200, {"status": {"code": 0}, "property": [{"summary": {}}]}, []).lookup("1 Main St, Tampa, FL")
+    assert facts.found and facts.year_built is None and facts.tax_amount is None and facts.zoning is None
+
+
+@pytest.mark.parametrize("status,body", [
+    (200, {"status": {"code": 0, "msg": "SuccessWithoutResult"}, "property": []}),
+    (400, {"status": {"code": 1, "msg": "SuccessWithoutResult"}}),
+])
+def test_attom_no_such_address_is_not_found(status, body) -> None:
+    assert _attom(status, body, []).lookup("9 Nowhere Rd, Tampa, FL").found is False
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500])
+def test_attom_errors_are_retryable_and_name_no_key(status) -> None:
+    with pytest.raises(LookupFailed) as caught:
+        _attom(status, {"status": {"msg": "nope"}}, []).lookup("1 Main St, Tampa, FL")
+    assert "test-key" not in str(caught.value)
+
+
+def test_attom_needs_a_key() -> None:
+    assert parcel_lookup.default_parcel(api_key="") is None
+
+
+# -- contract reader --------------------------------------------------------------------------------
+
+def _reader(answer, calls: list) -> contract_reader.ClaudeContractReader:
+    def call(**kwargs):
+        calls.append(kwargs)
+        return answer
+
+    return contract_reader.ClaudeContractReader(call=call)
+
+
+def test_the_contract_reading_keeps_values_and_confidences(tmp_path) -> None:
+    path = tmp_path / "c.pdf"
+    path.write_bytes(b"%PDF-1.4 test")
+    calls: list = []
+    answer = {"tool_input": {"property_address": {"value": "123 Oak St, Tampa, FL 33602", "confidence": 0.95},
+                             "purchase_price": {"value": 180000, "confidence": 0.9},
+                             "earnest_money": {"value": "$5,000", "confidence": 1.4}}}
+    reading = _reader(answer, calls).read(str(path), "application/pdf")
+    assert reading.fields["purchase_price"].value == 180000
+    assert reading.fields["earnest_money"].value == 5000 and reading.fields["earnest_money"].confidence == 1.0
+    block = calls[0]["messages"][0]["content"][0]
+    assert block["type"] == "document" and block["source"]["media_type"] == "application/pdf"
+    assert calls[0]["task_type"] == "lending_contract_extraction"
+    assert "untrusted" in calls[0]["system"].lower()
+
+
+def test_a_photo_is_sent_as_an_image(tmp_path) -> None:
+    path = tmp_path / "c.jpg"
+    path.write_bytes(b"\xff\xd8\xff test")
+    calls: list = []
+    _reader({"tool_input": {}}, calls).read(str(path), "image/jpeg")
+    assert calls[0]["messages"][0]["content"][0]["type"] == "image"
+
+
+def test_a_heic_photo_is_read_as_nothing_without_a_model_call(tmp_path) -> None:
+    path = tmp_path / "c.heic"
+    path.write_bytes(b"heic")
+    calls: list = []
+    assert _reader({"tool_input": {}}, calls).read(str(path), "image/heic").fields == {}
+    assert calls == []
+
+
+@pytest.mark.parametrize("answer", [{"tool_input": None}, {"tool_input": {"purchase_price": "lots"}}])
+def test_no_or_malformed_output_is_a_retryable_failure(tmp_path, answer) -> None:
+    path = tmp_path / "c.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    with pytest.raises(LookupFailed):
+        _reader(answer, []).read(str(path), "application/pdf")
+
+
+# -- staging guard ----------------------------------------------------------------------------------
+
+def test_the_staging_guard_refuses_a_different_database() -> None:
+    from src.lending.staging_guard import check_expected_database
+
+    check_expected_database("postgresql://u:p@localhost:5432/distress_dev", "distress_dev")
+    check_expected_database("postgresql://u:p@localhost:5432/distress_db", "")  # unset: no check
+    with pytest.raises(RuntimeError, match="distress_dev"):
+        check_expected_database("postgresql://u:p@localhost:5432/distress_db", "distress_dev")

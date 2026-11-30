@@ -1257,6 +1257,8 @@ COUNTY_ID=hillsborough
 # Lending LendingFlow background enrichment card + routing (T-12) — build rows for leads whose event was missed and
 # retry failed ones. No-op while LENDING_ENRICHMENT_ENABLED=false.
 */5 * * * * $PROJECT/scripts/cron/run.sh src.tasks.lending_enrichment_sweep
+# R1 1.8 staged intake lookups (Sunbiz standing, ATTOM parcel, contract reading); no-op until LENDING_STAGED_INTAKE_ENABLED
+* * * * * flock -n /tmp/lending_intake_sweep.lock $PROJECT/scripts/cron/run.sh src.tasks.lending_intake_sweep
 
 # Lending Minute-5 pre-qualification letter (T-07) — retry letters not yet sent.
 # No-op while LENDING_PREQUAL_PDF_ENABLED is off.

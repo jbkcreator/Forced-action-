@@ -951,6 +951,14 @@ class AppSettings(BaseSettings):
 	lending_partner_consent_text: str = Field(default="", env="LENDING_PARTNER_CONSENT_TEXT")
 	lending_partner_upload_dir: str = Field(default="data/partner_uploads", env="LENDING_PARTNER_UPLOAD_DIR")  # uploads + generated pre-qual PDFs
 	lending_partner_link_base_url: str = Field(default="", env="LENDING_PARTNER_LINK_BASE_URL")  # public host of partner links, e.g. https://api.nextdeallending.com; unset = /partners creates no links
+	# R1 1.8 staged intake (/api/lending/apply on lending-api). Off = the pages and the partner "send to buyer" form are not served.
+	lending_staged_intake_enabled: bool = Field(default=False, env="LENDING_STAGED_INTAKE_ENABLED")
+	lending_intake_upload_dir: str = Field(default="data/intake_uploads", env="LENDING_INTAKE_UPLOAD_DIR")  # purchase contracts
+	lending_intake_link_base_url: str = Field(default="", env="LENDING_INTAKE_LINK_BASE_URL")  # public host of resume / buyer links (https); unset = the request's own host
+	lending_intake_channel: str = Field(default="", env="LENDING_INTAKE_CHANNEL")  # Slack channel for "Sunbiz standing attached" notes; unset = not posted
+	lending_parcel_lookup_enabled: bool = Field(default=False, env="LENDING_PARCEL_LOOKUP_ENABLED")  # ATTOM parcel facts (paid after the trial)
+	attom_api_key: SecretStr = Field(default=SecretStr(""), env="ATTOM_API_KEY")
+	lending_expected_database: str = Field(default="", env="LENDING_EXPECTED_DATABASE")  # staging guard: lending-api refuses to start unless DATABASE_URL names this database
 	# R1 1.3 morning list ("Today's list" in Cora's morning digest, src/lending/morning_list/); off = digest unchanged.
 	lending_morning_digest_time: str = Field(default="07:47", env="LENDING_MORNING_DIGEST_TIME")  # ET HH:MM; posts until noon
 	lending_morning_list_enabled: bool = Field(default=False, env="LENDING_MORNING_LIST_ENABLED")

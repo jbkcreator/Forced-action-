@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_fields.html" import field_input, errors_box, money_script %}
+{% block title %}Next Deal Lending · Apply{% endblock %}
+{% block content %}
+<h1>Get your loan started</h1>
+<p class="lead">About 2 minutes. Skip anything you don't know yet.{% if referrer %} Referred by {{ referrer }}.{% endif %}</p>
+{{ errors_box(errors) }}
+<form id="stage1" method="post" action="/api/lending/apply" enctype="multipart/form-data" data-lock>
+  {% if buyer_token %}<input type="hidden" name="buyer_token" value="{{ buyer_token }}">{% endif %}
+  <fieldset>
+    {% for spec in fields %}{{ field_input(spec, values) }}{% endfor %}
+    <label for="f-contract">Purchase contract (optional)</label>
+    <input id="f-contract" name="contract" type="file" accept=".pdf,.jpg,.jpeg,.png,.heic">
+    <div class="hint">Drop it here or take a photo: we read the address, price and deposit for you. PDF or photo, up to {{ max_mb }} MB.</div>
+  </fieldset>
+  <fieldset class="choice">
+    <legend>{{ occupancy_question }}</legend>
+    <label><input type="radio" name="occupancy" value="yes" required{% if values.get('occupancy') == 'yes' %} checked{% endif %}> Yes</label>
+    <label><input type="radio" name="occupancy" value="no"{% if values.get('occupancy') == 'no' %} checked{% endif %}> No</label>
+  </fieldset>
+  <div class="hp" aria-hidden="true">
+    <label for="f-website">Company website</label>
+    <input id="f-website" name="company_website" tabindex="-1" autocomplete="off">
+  </div>
+  <fieldset>
+    {% for box in consent_boxes %}
+    <label class="consent"><input type="checkbox" name="{{ box.name }}" value="yes"{% if values.get(box.name) %} checked{% endif %}><span>{{ box.text }}</span></label>
+    {% endfor %}
+  </fieldset>
+  <div class="submit-bar"><button type="submit">Continue</button></div>
+</form>
+{% endblock %}
+{% block footer_name %}Next Deal Lending{% endblock %}
+{% block scripts %}{{ money_script() }}{% endblock %}
