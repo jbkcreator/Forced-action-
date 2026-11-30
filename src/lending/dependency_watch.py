@@ -21,7 +21,7 @@ import argparse
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Mapping, Optional
+from typing import Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -194,14 +194,25 @@ def start_message(key: str, detail: str, channels: set[str], *, enforce: bool) -
             "(LENDING_FAILCLOSED_PAUSE_ENABLED is off).")
 
 
-def clear_message(key: str, missed_detail: Optional[str] = None, *, enforced: bool = True) -> str:
+def clear_message(key: str, missed_detail: Optional[str] = None, *, enforced: bool = True,
+                  still_stale: Sequence[str] = (), pausing_now: bool = True) -> str:
     """``missed_detail`` = the episode's start never reached ops, so say what it was; ``enforced`` = that episode
-    started with the pause switch on (else it only monitored, and nothing was paused)."""
+    started with the pause switch on (else it only monitored, and nothing was paused). ``still_stale`` = the opt-out
+    feeds stale right now: a regained read is not an all-clear while any of them is; ``pausing_now`` = the pause
+    switch is on now."""
     if key == KEY_LENDINGFLOW_SILENCE:
         was = f" (it was silent: {missed_detail})" if missed_detail else ""
         return f":white_check_mark: LendingFlow leads are arriving again{was}."
     meanwhile = ("automated sends were paused meanwhile" if enforced
                  else "sends were not paused (LENDING_FAILCLOSED_PAUSE_ENABLED is off)")
+    if key == KEY_HEALTH_UNREADABLE:
+        was = f" ({missed_detail}; {meanwhile})" if missed_detail else ""
+        if still_stale:
+            rest = (f" Not an all-clear: still stale, sends stay paused: {'; '.join(still_stale)}." if pausing_now
+                    else f" Not an all-clear: still stale: {'; '.join(still_stale)}.")
+        else:
+            rest = " Every opt-out feed is fresh."
+        return f":white_check_mark: Opt-out records can be read again{was}.{rest}"
     was = f"; it was stale ({missed_detail}) and {meanwhile}" if missed_detail else ""
     return f":white_check_mark: Opt-out check is fresh again ({key.removeprefix(STALE_PREFIX)}){was}."
 
@@ -274,6 +285,7 @@ def run_watch(db, now: datetime, *, post: Callable[[str], object], reopen: Calla
                          POST_CLEAR_MISSED_MONITOR if was == POST_START_MONITOR else POST_CLEAR)
         db.execute(_SET_ALERT, {"k": key, "active": False, "now": now, "detail": details.get(key),
                                 "unposted": unposted[key]})
+    still_stale = [conditions[k] for k in sorted(conditions) if k.startswith(STALE_PREFIX)]
     for key, kind in sorted(unposted.items()):
         if unverified and kind in _CLEAR_KINDS and key.startswith(STALE_PREFIX):
             continue  # an opt-out all-clear waits for a pass that could verify the feed
@@ -282,7 +294,8 @@ def run_watch(db, now: datetime, *, post: Callable[[str], object], reopen: Calla
                                     enforce=kind == POST_START)
         else:
             message = clear_message(key, details.get(key) if kind != POST_CLEAR else None,
-                                    enforced=kind != POST_CLEAR_MISSED_MONITOR)
+                                    enforced=kind != POST_CLEAR_MISSED_MONITOR, still_stale=still_stale,
+                                    pausing_now=enforce)
         if post(message):
             db.execute(_POSTED, {"k": key, "kind": kind})
 

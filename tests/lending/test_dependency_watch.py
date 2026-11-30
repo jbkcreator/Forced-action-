@@ -193,6 +193,30 @@ def test_a_missed_enforced_episode_still_says_sends_were_paused():
     assert len(posted) == 1 and "paused meanwhile" in posted[0]
 
 
+def test_regained_read_access_is_not_an_all_clear_while_another_feed_is_stale():
+    """Review (round 4): a queued health-unreadable recovery posted while a different feed is stale must not read
+    as "Opt-out check is fresh again"; it names the feed that keeps sends paused."""
+    db = _Db(fail_health=True)
+    _run(db)  # the health table cannot be read: its own episode starts
+    db.fail_health = False
+    _run(db, slack_up=False)  # readable again, but Slack refused the recovery: it stays queued
+    assert db.alerts[dw.KEY_HEALTH_UNREADABLE]["unposted"] == dw.POST_CLEAR
+    db.rows = _Db(ages={fb.FEED_GHL_DND_BACKSTOP: 50}).rows  # a different feed is stale when Slack returns
+    _, posted, reopened = _run(db)
+    recovery = [m for m in posted if "can be read again" in m]
+    assert len(recovery) == 1 and "Not an all-clear" in recovery[0] and "GHL opt-out sync" in recovery[0]
+    assert "sends stay paused" in recovery[0] and all("fresh again" not in m for m in posted)
+    assert reopened == []
+
+
+def test_regained_read_access_with_every_feed_fresh_says_so():
+    db = _Db(fail_health=True)
+    _run(db)
+    db.fail_health = False
+    _, posted, _ = _run(db)
+    assert any("can be read again" in m and "Every opt-out feed is fresh" in m for m in posted)
+
+
 def test_an_unreadable_health_table_is_its_own_episode_and_reopens_nothing():
     result, posted, reopened = _run(_Db(fail_health=True))
     assert result.started == [dw.KEY_HEALTH_UNREADABLE] and reopened == []
