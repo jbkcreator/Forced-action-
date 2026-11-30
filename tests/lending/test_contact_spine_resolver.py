@@ -33,11 +33,11 @@ def test_two_records_sharing_a_phone_are_one_new_contact():
 def test_email_entity_and_external_ids_each_merge():
     records = [
         _rec("lendingflow_leads", 1, phone_identifier(PHONE_A), email_identifier("Ann@Example.com"),
-             external_identifier("ghl_contact", "G1")),
+             external_identifier("ghl_contact", "G1"), name="Ann Smith"),
         _rec("instantly_replies", 2, email_identifier(" ann@example.com ")),
         _rec("dialer_load_records", 3, phone_identifier(PHONE_B), entity_identifier("Smith Holdings, LLC"),
              external_identifier("ghl_contact", "G1")),
-        _rec("loan_files", 4, entity_identifier("SMITH HOLDINGS LLC")),
+        _rec("loan_files", 4, entity_identifier("SMITH HOLDINGS LLC"), name="SMITH ANN"),
     ]
     plan = _resolve(records)
     assert len(plan.new_seeds) == 1
@@ -137,31 +137,51 @@ def test_two_people_on_one_llc_with_their_own_emails_stay_separate():
     assert len(plan.new_seeds) == 2
 
 
-def test_an_llc_with_nothing_against_it_still_joins_one_person():
-    """The spec's LLC rule where nothing contradicts it: a record with only the LLC (or only an email) joins."""
+def test_an_llc_with_a_matching_full_name_joins_one_person():
+    """The spec's LLC rule where there is person-specific evidence: the same full name (any order, initials)."""
     llc = entity_identifier("Smith Holdings LLC")
-    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc),
-                     _rec("loan_files", 2, llc),
-                     _rec("web_leads", 3, email_identifier("ann@x.com"), llc)])
+    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc, name="A SMITH"),
+                     _rec("loan_files", 2, llc, name="Ann Smith"),
+                     _rec("web_leads", 3, email_identifier("ann@x.com"), llc, name="SMITH ANN")])
     assert len(plan.new_seeds) == 1 and len(set(plan.source_owner.values())) == 1
     assert plan.identifier_owner[llc] == plan.source_owner["loan_files:2"]
 
 
-def test_an_llc_only_record_joins_the_first_person_when_two_share_the_llc():
+def test_a_phone_record_and_an_email_record_of_different_people_on_one_llc_stay_separate():
+    """Re-review (PR #487): no identifier type in common is not evidence; different names keep them apart."""
+    llc = entity_identifier("Bay REI LLC")
+    plan = _resolve([_rec("sunbiz_llc_contacts", "L1", phone_identifier(PHONE_A), llc, name="DOE PAT"),
+                     _rec("web_leads", 2, email_identifier("lee@x.com"), llc, name="Lee Chan")])
+    assert len(plan.new_seeds) == 2 and llc not in plan.identifier_owner
+
+
+def test_records_without_a_full_name_never_join_by_llc():
     llc = entity_identifier("Smith Holdings LLC")
-    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc),
-                     _rec("dialer_load_records", 2, phone_identifier(PHONE_B), llc),
-                     _rec("loan_files", 3, llc)])
-    assert len(set(plan.source_owner.values())) == 2
-    assert plan.source_owner["loan_files:3"] == plan.source_owner["dialer_load_records:1"]
-    assert llc not in plan.identifier_owner
+    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc, name="Ann Smith"),
+                     _rec("loan_files", 2, llc),
+                     _rec("instantly_replies", 3, email_identifier("a@x.com"), llc, name="Ann")])
+    assert len(set(plan.source_owner.values())) == 3
+
+
+def test_an_llc_only_record_joins_only_the_person_whose_name_matches():
+    llc = entity_identifier("Smith Holdings LLC")
+    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc, name="Ann Smith"),
+                     _rec("dialer_load_records", 2, phone_identifier(PHONE_B), llc, name="Bob Smith"),
+                     _rec("loan_files", 3, llc, name="Robert B Smith")])
+    assert len(set(plan.source_owner.values())) == 3  # "Robert B Smith" is not "Bob Smith": no evidence, kept apart
+    plan = _resolve([_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc, name="Ann Smith"),
+                     _rec("dialer_load_records", 2, phone_identifier(PHONE_B), llc, name="Bob Smith"),
+                     _rec("loan_files", 3, llc, name="BOB SMITH")])
+    assert plan.source_owner["loan_files:3"] == plan.source_owner["dialer_load_records:2"]
+    assert plan.source_owner["loan_files:3"] != plan.source_owner["dialer_load_records:1"]
 
 
 def test_the_llc_rule_does_not_depend_on_record_order():
     llc = entity_identifier("Smith Holdings LLC")
-    records = [_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc),
-               _rec("dialer_load_records", 2, phone_identifier(PHONE_B), llc),
-               _rec("loan_files", 3, llc), _rec("web_leads", 4, email_identifier("ann@x.com"), llc)]
+    records = [_rec("dialer_load_records", 1, phone_identifier(PHONE_A), llc, name="Ann Smith"),
+               _rec("dialer_load_records", 2, phone_identifier(PHONE_B), llc, name="Bob Smith"),
+               _rec("loan_files", 3, llc, name="A Smith"),
+               _rec("web_leads", 4, email_identifier("ann@x.com"), llc, name="SMITH ANN")]
     first = _resolve(records).source_owner
     for seed in range(5):
         shuffled = records[:]

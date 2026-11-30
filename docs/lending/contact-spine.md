@@ -12,9 +12,11 @@ touch with that person once. Cora reads it with the `get_contact_card` tool.
     numbers all merge: most LendingFlow numbers are never scrubbed);
   - an email (lower case);
   - an LLC name, matched exactly after normalization (`"Smith Holdings, LLC"` = `"SMITH HOLDINGS LLC"`), never fuzzy,
-    and only when nothing contradicts it: two groups of records that each have their own phone, or each their own
-    email, are two people who share an LLC (partners, spouses). They stay two contacts and the LLC is kept on both
-    as a link (`merge_key = false`). A record with only the LLC joins the first of them (lowest source key);
+    and only with person-specific evidence: both groups carry a full name and the names match (any word order; a full
+    word exactly, an initial only as the first letter of a word: `"A LEE"` = `"Ann Lee"`, `"Bob Smith"` is not
+    `"Robert B Smith"`), and they do not each have their own phone or each their own email. Without that they may
+    be different people who share an LLC (partners, spouses, officers): they stay separate contacts and the LLC is
+    kept on each as a link (`merge_key = false`). A record with no full name never joins by LLC;
   - a GHL contact id;
   - a BatchDialer contact id. On a record with a known landline, the GHL and BatchDialer ids only link (both systems
     can key a contact on the phone itself, so the id may just be the office line).
