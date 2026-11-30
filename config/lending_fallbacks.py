@@ -27,7 +27,8 @@ CHANNEL_DIALER = "dialer"
 ALL_CHANNELS: tuple[str, ...] = (CHANNEL_GHL_SMS, CHANNEL_GHL_EMAIL, CHANNEL_INSTANTLY, CHANNEL_GHL_CRM, CHANNEL_DIALER)
 
 # Every lending systemd unit restarts itself; a guard test keeps it that way.
-RESTART_POLICY = "systemd Restart=always (RestartSec=10-15) on every lending unit in deploy/systemd"
+RESTART_POLICY = ("systemd Restart=always (RestartSec=10-15) on every long-running lending unit in deploy/systemd; "
+                  "a Type=oneshot job is re-run by its own .timer")
 
 FEED_PULL = "pull"    # we fetch it on a schedule: its age is measurable
 FEED_PUSH = "push"    # it is sent to us: quiet can be normal, so no timer

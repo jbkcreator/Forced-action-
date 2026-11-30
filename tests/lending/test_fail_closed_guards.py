@@ -70,14 +70,31 @@ def _lending_units() -> list[Path]:
     return sorted(p for p in UNITS.glob("*.service") if "lending" in p.name or p.name.startswith("ndl-"))
 
 
+def _is_timer_oneshot(unit: Path) -> bool:
+    """A Type=oneshot job its own .timer starts: systemd refuses Restart=always on it, and the timer runs it again."""
+    return (re.search(r"^Type=oneshot$", unit.read_text(encoding="utf-8"), re.M) is not None
+            and unit.with_suffix(".timer").exists())
+
+
+def _long_running_units() -> list[Path]:
+    return [u for u in _lending_units() if not _is_timer_oneshot(u)]
+
+
 def test_there_are_lending_units_to_check():
-    assert len(_lending_units()) >= 5
+    assert len(_long_running_units()) >= 5
 
 
-@pytest.mark.parametrize("unit", _lending_units(), ids=lambda p: p.name)
+@pytest.mark.parametrize("unit", _long_running_units(), ids=lambda p: p.name)
 def test_every_lending_unit_restarts_itself(unit):
     assert re.search(r"^Restart=always$", unit.read_text(encoding="utf-8"), re.M), (
         f"{unit.name} must keep Restart=always ({fb.RESTART_POLICY})")
+
+
+@pytest.mark.parametrize("unit", [u for u in _lending_units() if _is_timer_oneshot(u)], ids=lambda p: p.name)
+def test_a_timer_run_lending_job_is_started_by_an_enabled_persistent_timer(unit):
+    timer = unit.with_suffix(".timer").read_text(encoding="utf-8")
+    assert re.search(r"^OnCalendar=", timer, re.M) and re.search(r"^Persistent=true$", timer, re.M)
+    assert re.search(r"^WantedBy=timers\.target$", timer, re.M)
 
 
 def test_the_dependency_watch_is_scheduled():
