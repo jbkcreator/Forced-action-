@@ -37,6 +37,11 @@ KEY_LENDINGFLOW_SILENCE = "lendingflow_silence"
 STALE_PREFIX = "stale:"
 
 POST_START, POST_CLEAR, POST_CLEAR_MISSED = "start", "clear", "clear_missed"  # clear_missed: its start never reached ops
+# The same posts for an episode that started with the pause switch off (monitor only), so a delayed notice tells ops
+# what that episode actually did (fits ``unposted`` VARCHAR(12)).
+POST_START_MONITOR, POST_CLEAR_MISSED_MONITOR = "start_mon", "clr_miss_mon"
+_START_KINDS = (POST_START, POST_START_MONITOR)
+_CLEAR_KINDS = (POST_CLEAR, POST_CLEAR_MISSED, POST_CLEAR_MISSED_MONITOR)
 
 _ALERTS = text("SELECT alert_key, active, detail, unposted FROM lending.dependency_alerts")
 _SET_ALERT = text("""
@@ -189,12 +194,15 @@ def start_message(key: str, detail: str, channels: set[str], *, enforce: bool) -
             "(LENDING_FAILCLOSED_PAUSE_ENABLED is off).")
 
 
-def clear_message(key: str, missed_detail: Optional[str] = None) -> str:
-    """``missed_detail`` = the episode's start never reached ops, so say what it was."""
+def clear_message(key: str, missed_detail: Optional[str] = None, *, enforced: bool = True) -> str:
+    """``missed_detail`` = the episode's start never reached ops, so say what it was; ``enforced`` = that episode
+    started with the pause switch on (else it only monitored, and nothing was paused)."""
     if key == KEY_LENDINGFLOW_SILENCE:
         was = f" (it was silent: {missed_detail})" if missed_detail else ""
         return f":white_check_mark: LendingFlow leads are arriving again{was}."
-    was = f"; it was stale ({missed_detail}) and automated sends were paused meanwhile" if missed_detail else ""
+    meanwhile = ("automated sends were paused meanwhile" if enforced
+                 else "sends were not paused (LENDING_FAILCLOSED_PAUSE_ENABLED is off)")
+    was = f"; it was stale ({missed_detail}) and {meanwhile}" if missed_detail else ""
     return f":white_check_mark: Opt-out check is fresh again ({key.removeprefix(STALE_PREFIX)}){was}."
 
 
@@ -240,7 +248,8 @@ def run_watch(db, now: datetime, *, post: Callable[[str], object], reopen: Calla
 
     saved = {r.alert_key: r for r in db.execute(_ALERTS)}
     active = {k: bool(r.active) for k, r in saved.items()}
-    if rows is None or not suppression_readable:
+    unverified = rows is None or not suppression_readable
+    if unverified:
         # Nothing was verified this pass: an open stale-feed episode stays open until a read confirms the feed is fresh.
         for key, on in active.items():
             if on and key.startswith(STALE_PREFIX):
@@ -255,18 +264,25 @@ def run_watch(db, now: datetime, *, post: Callable[[str], object], reopen: Calla
     # condition has cleared by then.
     unposted = {k: r.unposted for k, r in saved.items() if r.unposted}
     details = {k: r.detail for k, r in saved.items()}
+    start_kind = POST_START if enforce else POST_START_MONITOR
     for key, detail in plan.starts.items():
-        unposted[key], details[key] = POST_START, detail[:300]
-        db.execute(_SET_ALERT, {"k": key, "active": True, "now": now, "detail": details[key], "unposted": POST_START})
+        unposted[key], details[key] = start_kind, detail[:300]
+        db.execute(_SET_ALERT, {"k": key, "active": True, "now": now, "detail": details[key], "unposted": start_kind})
     for key in plan.clears:
-        unposted[key] = POST_CLEAR_MISSED if unposted.get(key) == POST_START else POST_CLEAR
+        was = unposted.get(key)
+        unposted[key] = (POST_CLEAR_MISSED if was == POST_START else
+                         POST_CLEAR_MISSED_MONITOR if was == POST_START_MONITOR else POST_CLEAR)
         db.execute(_SET_ALERT, {"k": key, "active": False, "now": now, "detail": details.get(key),
                                 "unposted": unposted[key]})
     for key, kind in sorted(unposted.items()):
-        if kind == POST_START:
-            message = start_message(key, conditions.get(key) or details.get(key) or "", paused, enforce=enforce)
+        if unverified and kind in _CLEAR_KINDS and key.startswith(STALE_PREFIX):
+            continue  # an opt-out all-clear waits for a pass that could verify the feed
+        if kind in _START_KINDS:
+            message = start_message(key, conditions.get(key) or details.get(key) or "", paused,
+                                    enforce=kind == POST_START)
         else:
-            message = clear_message(key, details.get(key) if kind == POST_CLEAR_MISSED else None)
+            message = clear_message(key, details.get(key) if kind != POST_CLEAR else None,
+                                    enforced=kind != POST_CLEAR_MISSED_MONITOR)
         if post(message):
             db.execute(_POSTED, {"k": key, "kind": kind})
 

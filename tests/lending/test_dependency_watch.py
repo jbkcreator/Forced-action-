@@ -158,6 +158,41 @@ def test_a_stale_feed_episode_is_not_cleared_while_its_status_cannot_be_read(fai
     assert "stale:ghl_dnd_backstop" in result.cleared and any("fresh again" in message for message in posted)
 
 
+@pytest.mark.parametrize("fail", ["fail_health", "fail_suppression"])
+def test_a_queued_recovery_notice_waits_while_the_opt_out_check_cannot_be_read(fail):
+    """Review (round 3) F1: a refused all-clear is not sent on a pass that could not verify the feed."""
+    db = _Db(alerts={"stale:ghl_dnd_backstop": True})
+    _run(db, slack_up=False)  # the feed recovered, but Slack refused the all-clear
+    assert db.alerts["stale:ghl_dnd_backstop"]["unposted"] == dw.POST_CLEAR
+    setattr(db, fail, True)
+    _, posted, _ = _run(db)
+    assert all("fresh again" not in message for message in posted)
+    assert db.alerts["stale:ghl_dnd_backstop"]["unposted"] == dw.POST_CLEAR  # still pending
+    setattr(db, fail, False)
+    _, posted, _ = _run(db)  # also clears the pass's own health_unreadable episode
+    assert dw.clear_message("stale:ghl_dnd_backstop") in posted
+    assert db.alerts["stale:ghl_dnd_backstop"]["unposted"] is None
+
+
+def test_a_missed_monitor_only_episode_does_not_claim_sends_were_paused():
+    """Review (round 3) F2: the combined notice keeps the episode's mode; nothing was paused with the switch off."""
+    db = _Db(ages={fb.FEED_GHL_DND_BACKSTOP: 50})
+    _run(db, enforce=False, slack_up=False)
+    assert db.alerts["stale:ghl_dnd_backstop"]["unposted"] == dw.POST_START_MONITOR
+    db.rows = _Db().rows
+    _, posted, _ = _run(db, enforce=False)
+    assert len(posted) == 1 and "was stale" in posted[0] and "paused meanwhile" not in posted[0]
+    assert "were not paused" in posted[0] and db.alerts["stale:ghl_dnd_backstop"]["unposted"] is None
+
+
+def test_a_missed_enforced_episode_still_says_sends_were_paused():
+    db = _Db(ages={fb.FEED_GHL_DND_BACKSTOP: 50})
+    _run(db, slack_up=False)
+    db.rows = _Db().rows
+    _, posted, _ = _run(db)
+    assert len(posted) == 1 and "paused meanwhile" in posted[0]
+
+
 def test_an_unreadable_health_table_is_its_own_episode_and_reopens_nothing():
     result, posted, reopened = _run(_Db(fail_health=True))
     assert result.started == [dw.KEY_HEALTH_UNREADABLE] and reopened == []
