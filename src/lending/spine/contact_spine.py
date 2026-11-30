@@ -66,8 +66,8 @@ def _load_current(db: Session) -> _Current:
 
 @dataclass(frozen=True)
 class _Changes:
-    demote: list[Identifier]                   # merge keys that now only link (landline phones, their GHL/BD ids)
-    promote: list[Identifier]                  # landline rows whose phone is a merge key again
+    demote: list[Identifier]                   # merge keys that now only link (landlines, their GHL/BD ids, shared LLCs)
+    promote: list[Identifier]                  # link rows that are a merge key again (phone, LLC)
     merge_rows: list[tuple[Identifier, str]]   # merge-key identifier -> owner, new or moved
     link_rows: list[tuple[Identifier, str]]    # landline link -> owner, new
     source_rows: list[tuple[str, str]]         # "source:ref" -> owner, new or moved
@@ -87,12 +87,14 @@ def _diff(plan: ResolvePlan, current: _Current, landlines: frozenset[str]) -> _C
     def changed(owner: str, existing: Optional[int]) -> bool:
         return existing is None or _owner_id(owner) != now_owned(existing)
 
-    # merge keys that now only link: a phone known as a landline, or a GHL/BatchDialer id seen only on landline records
+    # merge keys that now only link: a landline, a GHL/BatchDialer id seen only on landline records, a shared LLC
     links_only = {i for i, _ in plan.landline_links} - set(plan.identifier_owner)
     demote = sorted(i for i in current.merge_keys if (i.kind == PHONE and i.value in landlines) or i in links_only)
     links = {(i, now_owned(c)) for i, c in current.links}
     links.update((i, now_owned(current.merge_keys[i])) for i in demote)
-    promote = sorted({i for i, _ in current.links if i.kind == PHONE and i.value not in landlines})
+    # link rows that are a merge key again: a phone no longer known as a landline, an LLC now on one contact only
+    promote = sorted({i for i, _ in current.links
+                      if (i.kind == PHONE and i.value not in landlines) or i in plan.identifier_owner})
     return _Changes(
         demote=demote,
         promote=promote,

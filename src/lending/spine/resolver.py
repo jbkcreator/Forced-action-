@@ -1,5 +1,10 @@
 """R1 1.1 identity resolution (pure): union-find over records, merge-key identifiers and existing contact ids.
 
+Phones, emails and GHL/BatchDialer ids join records outright. An LLC name (the spec's "registered LLC entity name")
+joins them only when nothing contradicts it: two groups that each carry their own phone (or each their own email) are
+different people who share an LLC (partners, spouses), so they stay apart and the LLC is a link on both
+(PR #487 review, option C). An LLC that ends up on one contact is a merge key; on several, a link on each.
+
 Owners are strings: ``"id:<n>"`` for an existing contact, ``"seed:<seed_key>"`` for one the sync will create.
 """
 from __future__ import annotations
@@ -8,7 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Hashable, Iterable, Mapping
 
-from config.lending_contact_spine import NAME_RANK, NAMELESS_SOURCES, PHONE, PHONE_KEYED_KINDS
+from config.lending_contact_spine import EMAIL, ENTITY, NAME_RANK, NAMELESS_SOURCES, PHONE, PHONE_KEYED_KINDS
 from src.lending.spine.identity import Identifier, SourceRecord
 
 
@@ -49,6 +54,39 @@ def _merge_keys(record: SourceRecord, landlines: frozenset[str]) -> frozenset[Id
                      and not (on_landline and i.kind in PHONE_KEYED_KINDS))
 
 
+_CONFLICT_KINDS = (PHONE, EMAIL)
+
+
+def _join_by_entity(uf: _UnionFind, records: list[SourceRecord], merge_keys: Mapping[str, frozenset[Identifier]]) -> None:
+    """Join the groups that share an LLC unless two of them each have their own phone, or each their own email."""
+    has: dict[Hashable, set[str]] = defaultdict(set)
+    first_key: dict[Hashable, str] = {}
+    by_entity: dict[Identifier, set[str]] = defaultdict(set)
+    for record in records:
+        root = uf.find(("r", record.key))
+        has[root].update(i.kind for i in merge_keys[record.key] if i.kind in _CONFLICT_KINDS)
+        first_key[root] = min(first_key.get(root, record.key), record.key)
+        for identifier in merge_keys[record.key]:
+            if identifier.kind == ENTITY:
+                by_entity[identifier].add(record.key)
+    for entity in sorted(by_entity):
+        roots = sorted({uf.find(("r", key)) for key in by_entity[entity]}, key=lambda r: first_key[r])
+        clusters: list[Hashable] = []
+        for root in roots:
+            for i, cluster in enumerate(clusters):
+                cluster = uf.find(cluster)
+                if has[cluster] & has[root]:
+                    continue  # both have their own phone (or email): two people
+                uf.union(root, cluster)
+                merged = uf.find(root)
+                has[merged] = has[cluster] | has[root]
+                first_key[merged] = min(first_key[cluster], first_key[root])
+                clusters[i] = merged
+                break
+            else:
+                clusters.append(root)
+
+
 def resolve(records: Iterable[SourceRecord], *, owners: Mapping[Identifier, int],
             source_owners: Mapping[str, int], landlines: frozenset[str]) -> ResolvePlan:
     merge_keys = {}
@@ -65,11 +103,14 @@ def resolve(records: Iterable[SourceRecord], *, owners: Mapping[Identifier, int]
         node = ("r", record.key)
         uf.find(node)
         for identifier in merge_keys[record.key]:
+            if identifier.kind == ENTITY:
+                continue  # joined below, only where nothing contradicts it
             uf.union(node, ("i", identifier))
             if identifier in owners:
                 uf.union(node, ("c", owners[identifier]))
         if record.key in source_owners:
             uf.union(node, ("c", source_owners[record.key]))
+    _join_by_entity(uf, records, merge_keys)
 
     components: dict[Hashable, list[Hashable]] = defaultdict(list)
     for node in list(uf.parent):
@@ -93,14 +134,20 @@ def resolve(records: Iterable[SourceRecord], *, owners: Mapping[Identifier, int]
     source_owner: dict[str, str] = {}
     landline_links: set[tuple[Identifier, str]] = set()
     best_name: dict[str, tuple[int, str, str]] = {}
+    entity_owners: dict[Identifier, set[str]] = defaultdict(set)
+    for record in records:
+        for identifier in merge_keys[record.key]:
+            if identifier.kind == ENTITY:
+                entity_owners[identifier].add(owner_of_root[uf.find(("r", record.key))])
     for record in records:
         owner = owner_of_root[uf.find(("r", record.key))]
         source_owner[record.key] = owner
         for identifier in record.identifiers:
-            if identifier in merge_keys[record.key]:
+            shared_entity = identifier.kind == ENTITY and len(entity_owners.get(identifier, ())) > 1
+            if identifier in merge_keys[record.key] and not shared_entity:
                 identifier_owner[identifier] = owner
             else:
-                landline_links.add((identifier, owner))
+                landline_links.add((identifier, owner))  # a link only: a landline, or an LLC several people share
         if record.name and record.name.strip():
             candidate = (NAME_RANK.get(record.source, len(NAME_RANK)), record.key, record.name.strip())
             if owner not in best_name or candidate < best_name[owner]:

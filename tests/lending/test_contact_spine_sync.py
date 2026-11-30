@@ -189,3 +189,25 @@ def test_ghl_id_on_a_line_later_known_as_landline_stops_merging(db):
     assert _owner(db, "web_leads", 1) != _owner(db, "web_leads", 2)
     assert db.execute(text("SELECT count(*) FROM lending.contact_identifiers WHERE kind = 'ghl_contact' "
                            "AND merge_key")).scalar() == 0
+
+
+def _dialer(db, id_, phone, name, entity):
+    db.execute(text("INSERT INTO lending.dialer_load_records (id, phone, borrower_name, entity_name) "
+                    "VALUES (:i, :p, :n, :e)"), {"i": id_, "p": phone, "n": name, "e": entity})
+
+
+def test_a_second_person_on_the_same_llc_is_a_new_contact_and_the_llc_becomes_a_link(db):
+    """Review (PR #487) finding 1, option C, written to the tables: the LLC stops being one contact's merge key."""
+    _dialer(db, 1, "8135550101", "Ann Smith", "Smith Holdings, LLC")
+    sync_contact_spine(db, now=NOW)
+    assert db.execute(text("SELECT count(*) FROM lending.contact_identifiers WHERE kind = 'entity' AND merge_key"
+                           )).scalar() == 1
+    _dialer(db, 2, "8135550102", "Bob Smith", "SMITH HOLDINGS LLC")
+    result = sync_contact_spine(db, now=NOW)
+    assert result.contacts_created == 1 and result.merges == 0
+    assert _owner(db, "dialer_load_records", 1) != _owner(db, "dialer_load_records", 2)
+    rows = db.execute(text("SELECT contact_id, merge_key FROM lending.contact_identifiers WHERE kind = 'entity' "
+                           "ORDER BY contact_id")).all()
+    assert [m for _, m in rows] == [False, False]
+    assert {c for c, _ in rows} == {_owner(db, "dialer_load_records", 1), _owner(db, "dialer_load_records", 2)}
+    assert sync_contact_spine(db, now=NOW).identifiers_written == 0

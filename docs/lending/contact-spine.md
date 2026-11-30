@@ -11,15 +11,18 @@ touch with that person once. Cora reads it with the `get_contact_card` tool.
   - a phone (normalized), unless `lending.contacts.line_type` is `landline` (mobile, VoIP, unknown and unscrubbed
     numbers all merge: most LendingFlow numbers are never scrubbed);
   - an email (lower case);
-  - an LLC name, matched exactly after normalization (`"Smith Holdings, LLC"` = `"SMITH HOLDINGS LLC"`), never fuzzy;
+  - an LLC name, matched exactly after normalization (`"Smith Holdings, LLC"` = `"SMITH HOLDINGS LLC"`), never fuzzy,
+    and only when nothing contradicts it: two groups of records that each have their own phone, or each their own
+    email, are two people who share an LLC (partners, spouses). They stay two contacts and the LLC is kept on both
+    as a link (`merge_key = false`). A record with only the LLC joins the first of them (lowest source key);
   - a GHL contact id;
   - a BatchDialer contact id. On a record with a known landline, the GHL and BatchDialer ids only link (both systems
     can key a contact on the phone itself, so the id may just be the office line).
 - A known landline is kept on the card (`merge_key = false`) but never joins two people (an office line, a family
   number). A call or `lending.contacts` row whose only identifier is a landline makes no contact of its own. The card
   lists the line (`shared: true`), but the timeline and live reads use only the person's own identifiers (merge keys),
-  so a touch on a shared line, whoever it was for, is on no one's timeline. Two people who share one LLC become one
-  contact, as the spec says.
+  so a touch on a shared line, whoever it was for, is on no one's timeline. The spec's LLC rule applies where nothing
+  contradicts it (see the LLC merge key above).
 - `lending.contacts` is not changed. It stays the per-phone compliance record (opt-outs, DNC scrub, line type, pins),
   so a merge never moves an opt-out to another number. The new tables join back to it by phone.
 

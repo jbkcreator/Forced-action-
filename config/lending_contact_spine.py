@@ -1,7 +1,8 @@
 """R1 1.1 Unified Contact Spine: one canonical contact per person (docs/lending/contact-spine.md).
 
 Records that share any merge key (a non-landline phone, an email, a normalized LLC name, a GHL contact id or a
-BatchDialer contact id) are one contact. Read by ``src/lending/spine/``.
+BatchDialer contact id) are one contact; an LLC name joins only where no two groups each have their own phone or email
+(two people who share an LLC stay two contacts). Read by ``src/lending/spine/``.
 """
 from __future__ import annotations
 
