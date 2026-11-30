@@ -456,8 +456,9 @@ def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, conse
     application_id = draft.id if draft is not None else _insert_application(
         db, stage=DRAFT, answers=merged, partner_id=None, now=now)
     excluded = occupancy == OWNER_OCCUPIED
+    will_contact = lead.will_contact or (draft is not None and draft.will_contact and not excluded)
     _write_answers(db, application_id, merged, consents, now, stage=EXCLUDED if excluded else STAGE1,
-                   purpose=merged.get("purpose"), web_lead_id=lead.lead_id, will_contact=lead.will_contact,
+                   purpose=merged.get("purpose"), web_lead_id=lead.lead_id, will_contact=will_contact,
                    stage1_at=now)
     if excluded:
         logger.info("[staged-intake] stage 1 in: application %s lead %s owner-occupied, stopped", application_id,

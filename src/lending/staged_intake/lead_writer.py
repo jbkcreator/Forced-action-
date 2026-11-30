@@ -19,7 +19,7 @@ class WebLeadWriter:
     def create(self, db: Session, data: WebLeadInput, now: datetime) -> LeadOutcome:
         lead_id, created = save_web_lead(db, data)
         enriched = False if created else merge_into_existing(db, lead_id, data)
-        contact = created and will_be_contacted(db, lead_id)
+        contact = will_be_contacted(db, lead_id)  # also for a repeat merged into the stored lead
         night = created and open_night_conversation(db, lead_id, data, now)
         return LeadOutcome(lead_id, created=created, deliver=created or enriched, will_contact=contact,
                            night_conversation=night)

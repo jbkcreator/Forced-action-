@@ -30,12 +30,17 @@
 {% macro money_script() -%}
 <script>
 (function () {
+  // "250k" -> $250,000, "1.5m" -> $1,500,000, plain digits get commas. Runs when the borrower leaves the field, so a
+  // suffix is never cut off while typing; anything else is left for the server to check and explain.
   var format = function (input) {
-    var digits = input.value.replace(/[^0-9]/g, "");
-    input.value = digits ? "$" + Number(digits).toLocaleString("en-US") : "";
+    var raw = input.value.replace(/[$,\s]/g, "").toLowerCase();
+    var m = raw.match(/^(\d+(?:\.\d+)?)([km]?)$/);
+    if (!m) { return; }
+    var amount = Math.round(parseFloat(m[1]) * (m[2] === "k" ? 1000 : m[2] === "m" ? 1000000 : 1));
+    input.value = amount > 0 ? "$" + amount.toLocaleString("en-US") : "";
   };
   document.querySelectorAll("input.money").forEach(function (input) {
-    input.addEventListener("input", function () { format(input); });
+    input.addEventListener("blur", function () { format(input); });
   });
   // A refinance shows rent for a finished rental and the remaining budget for a project in progress.
   var refi = document.getElementById("f-refi_kind");

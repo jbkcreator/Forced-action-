@@ -295,7 +295,8 @@ def resume_check(token: str, request: Request, last4: str = Form(default=""),
         return _stage2_page(db, check.application, check.session_token)
     if check.status is ResumeStatus.WRONG:
         return page("verify.html", status_code=400, token=token,
-                    errors=[f"Those digits don't match. {check.tries_left} tries left."])
+                    errors=[f"Those digits don't match. {check.tries_left} "
+                            f"{'try' if check.tries_left == 1 else 'tries'} left."])
     if check.status is ResumeStatus.LOCKED:
         return page("inactive.html", status_code=403,
                     message="Too many tries: this link is now locked. Please start a new application or call "

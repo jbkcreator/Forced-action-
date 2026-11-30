@@ -82,7 +82,8 @@ _LENDING_DIR = Path(__file__).resolve().parents[1] / "lending"
 RATE_LIMIT_SCOPE = "lending_doc_upload"
 # The borrower's upload token and an admin's view token are both credentials; the staff paths carry none.
 # R1 1.8: the staged intake's resume and buyer links carry a token in the path too.
-_TOKEN_IN_PATH = re.compile(r"(/api/lending/docs/(?:view/)?|/api/lending/apply/(?:resume|r)/)(?!staff/)[^/\s?\"]+")
+_TOKEN_IN_PATH = re.compile(
+    r"(/api/lending/docs/(?:view/)?|/api/lending/apply/(?:resume|r)/|/api/lending/partners/)(?!staff/)[^/\s?\"]+")
 VIEW_RATE_LIMIT_SCOPE = "lending_doc_view"
 STAFF_RATE_LIMIT_SCOPE = "lending_staff_api"
 _LEAD_REF = re.compile(r"^(web_lead|lendingflow_lead|contact):(\d+)$")

@@ -221,3 +221,16 @@ def test_the_staff_view_shows_standing_and_the_fallbacks() -> None:
     assert '"standing": "ACTIVE"' in text and "Maria Lopez" in text and "FIX_AND_FLIP" in text
     assert "parcel: not available (parcel lookup off)" in text and "contract: not read" in text
     assert "5550142" not in text
+
+
+def test_the_entity_type_prefix_is_dropped_from_the_name() -> None:
+    snapshot = _snapshot("active_member_managed.html")
+    snapshot.name = "Florida Limited Liability Company OUTBACK STEAKHOUSE OF FLORIDA, LLC"
+    assert sunbiz_lookup.result_from_snapshot(snapshot).name == "OUTBACK STEAKHOUSE OF FLORIDA, LLC"
+
+
+def test_the_partner_door_token_is_redacted_from_the_access_log() -> None:
+    from src.api.lending_doc_upload_router import redact_upload_tokens
+
+    line = '"POST /api/lending/partners/On7Fhw-Nup_byeH/buyer-link HTTP/1.1" 200'
+    assert "On7Fhw-Nup_byeH" not in redact_upload_tokens(line) and "/buyer-link" in redact_upload_tokens(line)

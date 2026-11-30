@@ -447,3 +447,30 @@ def test_the_access_log_filter_hides_intake_tokens() -> None:
 
     for path in ("/api/lending/apply/resume/abc_DEF-123", "/api/lending/apply/r/abc_DEF-123"):
         assert "abc_DEF-123" not in redact_upload_tokens(f'"POST {path} HTTP/1.1" 200')
+
+
+def test_a_repeat_submit_keeps_the_will_contact_answer(engine, client, monkeypatch) -> None:
+    class RepeatWriter(FakeLeadWriter):
+        def create(self, db, data, now):
+            outcome = super().create(db, data, now)
+            return outcome if outcome.created else outcome.__class__(
+                outcome.lead_id, created=False, deliver=False, will_contact=False, night_conversation=False)
+
+    writer = RepeatWriter(duplicate=True)
+    monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
+    _stage1(client)
+    _stage1(client)
+    assert _rows(engine, "intake_applications")[0]["will_contact"] in (True, 1)
+
+
+def test_the_last_try_is_singular(engine, client) -> None:
+    token = _save(client)
+    client.post(f"/api/lending/apply/resume/{token}", data={"last4": "9999"})
+    page = client.post(f"/api/lending/apply/resume/{token}", data={"last4": "9999"})
+    assert "1 try left" in page.text
+
+
+def test_money_fields_keep_a_typed_suffix_until_the_borrower_leaves_the_field(client) -> None:
+    page = _stage1(client).text
+    assert 'addEventListener("blur"' in page and '"k" ? 1000' in page
+    assert 'addEventListener("input", function () { format' not in page

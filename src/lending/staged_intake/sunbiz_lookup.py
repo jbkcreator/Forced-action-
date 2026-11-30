@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Optional
 
 from config.lending_staged_intake import STANDING_ACTIVE, STANDING_INACTIVE, STANDING_NOT_FOUND
@@ -18,6 +19,14 @@ from src.scrappers.sunbiz.parser import SunbizSnapshot
 logger = logging.getLogger(__name__)
 
 _PEOPLE_SHOWN = 6
+# The detail page's name line starts with the entity type ("Florida Limited Liability Company OAK HOLDINGS, LLC").
+_ENTITY_TYPE_PREFIX = re.compile(
+    r"^(?:Florida|Foreign)\s+(?:Limited\s+Liability\s+Company|Profit\s+Corporation|Not\s+For\s+Profit\s+Corporation|"
+    r"Limited\s+Partnership|General\s+Partnership|Limited\s+Liability\s+Partnership)\s+", re.IGNORECASE)
+
+
+def _entity_name(raw: Optional[str]) -> Optional[str]:
+    return _ENTITY_TYPE_PREFIX.sub("", raw.strip()) if raw else None
 
 
 def result_from_snapshot(snapshot: Optional[SunbizSnapshot]) -> SunbizResult:
@@ -30,7 +39,7 @@ def result_from_snapshot(snapshot: Optional[SunbizSnapshot]) -> SunbizResult:
     standing = STANDING_ACTIVE if raw.upper() == "ACTIVE" else STANDING_INACTIVE
     people = [*snapshot.managing_members, *snapshot.officers][:_PEOPLE_SHOWN]
     return SunbizResult(
-        standing=standing, raw_status=raw, name=snapshot.name, doc_number=snapshot.doc_number,
+        standing=standing, raw_status=raw, name=_entity_name(snapshot.name), doc_number=snapshot.doc_number,
         filing_date=snapshot.formation_date.isoformat() if snapshot.formation_date else None,
         officers=[{"name": person.name, "title": person.title or person.role} for person in people if person.name],
     )
