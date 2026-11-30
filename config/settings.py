@@ -1058,6 +1058,8 @@ class AppSettings(BaseSettings):
 	lending_sms_per_minute: int = Field(default=60, ge=1, env="LENDING_SMS_PER_MINUTE")
 	lending_email_per_minute: int = Field(default=30, ge=1, env="LENDING_EMAIL_PER_MINUTE")
 	lending_instantly_per_minute: int = Field(default=30, ge=1, env="LENDING_INSTANTLY_PER_MINUTE")
+	# R1 0.6: pause automated outbound while an opt-out feed is past its freshness limit (config/lending_fallbacks.py). Off: the watch only posts "would have paused"
+	lending_failclosed_pause_enabled: bool = Field(default=False, env="LENDING_FAILCLOSED_PAUSE_ENABLED")
 	lending_ghl_cf_intro_name: Optional[str] = Field(default=None, env="LENDING_GHL_CF_INTRO_NAME")
 	# GHL contact custom field "lead_id": every LendingFlow push writes our lendingflow_leads.lead_uuid; unset = not written
 	lending_ghl_cf_lead_id: Optional[str] = Field(default=None, env="LENDING_GHL_CF_LEAD_ID")
@@ -1131,6 +1133,8 @@ class AppSettings(BaseSettings):
 	lending_instantly_base_url: str = Field(default="https://api.instantly.ai", env="LENDING_INSTANTLY_BASE_URL")
 	# 14-day follow-up (src/lending/ghl_call_import.py): record calls made in GoHighLevel in lending.call_dispositions
 	lending_ghl_call_import_enabled: bool = Field(default=False, env="LENDING_GHL_CALL_IMPORT_ENABLED")
+	# R1 1.1 contact spine sync (src/tasks/lending_contact_spine_sync.py, cron */15); --dry-run still reads while off
+	lending_contact_spine_enabled: bool = Field(default=False, env="LENDING_CONTACT_SPINE_ENABLED")
 	# G3: GHL calls ended at/after this (ISO time) are flagged by the missing-disposition alert; unset = GHL calls are not
 	# flagged (set it once the GHL disposition workflow is live, so calls from before it are not reported)
 	lending_ghl_outcomes_live_since: Optional[datetime] = Field(default=None, env="LENDING_GHL_OUTCOMES_LIVE_SINCE")
@@ -1158,6 +1162,9 @@ class AppSettings(BaseSettings):
 	lending_david_channel: str = Field(default="", env="LENDING_DAVID_CHANNEL")  # #isa-daily channel ID; unset = not posted
 	lending_david_ghl_user_id: str = Field(default="", env="LENDING_DAVID_GHL_USER_ID")  # David's GHL user id: his calls, texts and emails
 	lending_david_bd_agent_id: str = Field(default="", env="LENDING_DAVID_BD_AGENT_ID")  # David's BatchDialer agent id (CDR agent.id): his BatchDialer calls; unset = no BatchDialer section
+	# R1 1.6: David's 6 AM dialer queue check (src/tasks/lending_dialer_queue_check.py) and 2:45 PM scorecard + notes form (src/tasks/lending_caller_scorecard.py); both off until enabled
+	lending_dialer_queue_check_enabled: bool = Field(default=False, env="LENDING_DIALER_QUEUE_CHECK_ENABLED")
+	lending_caller_scorecard_enabled: bool = Field(default=False, env="LENDING_CALLER_SCORECARD_ENABLED")
 	lending_flagged_tag: str = Field(default="flag-for-josh", env="LENDING_FLAGGED_TAG")  # GHL tag David adds to a lead for Josh (name TBC by client)
 	# Retargeting audience export (src/tasks/lending_audience_export.py): nightly hashed files, written only when both are set
 	lending_audience_export_enabled: bool = Field(default=False, env="LENDING_AUDIENCE_EXPORT_ENABLED")
