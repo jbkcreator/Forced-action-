@@ -63,9 +63,12 @@ def _as_datetime(value: Any) -> Optional[datetime]:
 
 
 def contact_keys(db: Session, contact_id: int) -> ContactKeys:
+    """The identifiers that are this person's own (merge keys): the timeline and live reads select by them. A shared
+    landline (and a GHL/BatchDialer id standing for it) is only a link: a touch on it may be anyone's who shares it,
+    so it stays on the card (``card.load_card``) but never pulls that line's touches onto this contact."""
     ids: dict[str, list[str]] = {}
     for kind, value in db.execute(text("SELECT kind, value FROM lending.contact_identifiers WHERE contact_id = :c "
-                                       "ORDER BY kind, value"), {"c": contact_id}):
+                                       "AND merge_key ORDER BY kind, value"), {"c": contact_id}):
         ids.setdefault(kind, []).append(value)
     refs: dict[str, list[int]] = {}
     for source, ref in db.execute(text("SELECT source, source_ref FROM lending.contact_sources WHERE contact_id = :c "

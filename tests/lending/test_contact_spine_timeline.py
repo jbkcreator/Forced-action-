@@ -136,3 +136,26 @@ def test_ghl_call_not_imported_still_shows(db):
     ghl = _ghl([{"id": "c10", "messageType": "TYPE_CALL", "direction": "inbound", "dateAdded": _at(1)}])
     touches = timeline(db, _contact(db), remote=[ghl]).touches
     assert [(t.ref, t.system, t.kind, t.direction) for t in touches] == [("call:ghl:c10", "ghl", "call", "inbound")]
+
+
+def test_a_shared_landline_does_not_put_one_persons_touch_on_the_other_card():
+    """Review (PR #487) finding 2: two people who share a known landline stay separate, and a touch on that line (who
+    it was for is unknown) is on neither timeline; a touch by a person's own email stays on that person's only."""
+    landline = "+18135550199"
+    with spine_session() as db:
+        db.execute(text("INSERT INTO lending.contacts (id, phone, line_type) VALUES (1, :p, 'landline')"),
+                   {"p": landline})
+        db.execute(text("INSERT INTO lending.lendingflow_leads (id, first_name, phone, email) VALUES "
+                        "(1, 'Ann', '8135550199', 'ann@x.com'), (2, 'Bob', '8135550199', 'bob@x.com')"))
+        sync_contact_spine(db, now=NOW)
+        ann, bob = (db.execute(text("SELECT contact_id FROM lending.contact_sources WHERE source = 'lendingflow_leads' "
+                                    "AND source_ref = :r"), {"r": r}).scalar() for r in ("1", "2"))
+        assert ann != bob
+        db.execute(text("INSERT INTO lending.pending_actions (action_id, channel, status, provider_ref, recipient_phone,"
+                        " executed_at) VALUES (1, 'ghl_sms', 'sent', 'line', :p, :at)"), {"p": landline, "at": _at(2)})
+        db.execute(text("INSERT INTO lending.pending_actions (action_id, channel, status, provider_ref, "
+                        "recipient_email, executed_at) VALUES (2, 'ghl_email', 'sent', 'bob1', 'bob@x.com', :at)"),
+                   {"at": _at(1)})
+        assert [t.ref for t in timeline(db, bob, remote=[]).touches] == ["ghl_msg:bob1"]
+        assert list(timeline(db, ann, remote=[]).touches) == []
+        assert contact_keys(db, ann).phones == () and contact_keys(db, bob).phones == ()

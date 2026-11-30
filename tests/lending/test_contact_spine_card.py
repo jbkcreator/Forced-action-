@@ -63,8 +63,8 @@ def test_card_merges_a_borrower_seen_in_ghl_batchdialer_and_instantly(db):
     card = contact_card(db, contact_id, remote=_remote(), flags=_flags)
     assert card["display_name"] == "Ann Lee"
     assert card["systems"] == {"ghl": True, "batchdialer": True, "instantly": True}
-    assert card["phones"] == [{"last4": "…0101", "line_type": "mobile", "text_consent": True, "suppressed": False,
-                               "do_not_contact": False}]
+    assert card["phones"] == [{"last4": "…0101", "line_type": "mobile", "shared": False, "text_consent": True,
+                               "suppressed": False, "do_not_contact": False}]
     assert card["emails"] == ["ann@x.com"]
     assert card["entities"] == ["test holdings"]
     assert set(card["sources"]) >= {"lendingflow_lead:1", "loan_file:8", "contact:3", "dialer_load_record:2"}

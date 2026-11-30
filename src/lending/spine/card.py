@@ -90,7 +90,11 @@ def load_card(db: Session, contact_id: int, *, flags: Flags) -> Optional[LoadedC
     sources = [f"{_SOURCE_REFS.get(s, s)}:{r}" for s, r in db.execute(text(
         "SELECT source, source_ref FROM lending.contact_sources WHERE contact_id = :c ORDER BY source, source_ref"),
         {"c": live})]
-    phones = list(keys.phones)
+    # every phone on the card, a shared landline included (marked shared); the timeline uses only the person's own
+    phone_rows = db.execute(text("SELECT value, merge_key FROM lending.contact_identifiers WHERE contact_id = :c "
+                                 "AND kind = :k ORDER BY value"), {"c": live, "k": PHONE}).all()
+    phones = [value for value, _ in phone_rows]
+    shared = {value for value, merge_key in phone_rows if not merge_key}
     line_types: dict[str, Any] = {}
     phone_flags: Mapping[str, Mapping[str, Any]] = {}
     if phones:
@@ -99,7 +103,7 @@ def load_card(db: Session, contact_id: int, *, flags: Flags) -> Optional[LoadedC
         phone_flags = flags(db, phones)
     return LoadedCard(
         contact_id=live, display_name=display_name, keys=keys,
-        phones=[{"last4": _last4(p), "line_type": line_types.get(p),
+        phones=[{"last4": _last4(p), "line_type": line_types.get(p), "shared": p in shared,
                  **{k: bool(phone_flags.get(p, {}).get(k, False)) for k in _FLAG_KEYS}} for p in phones],
         emails=list(keys.emails), entities=list(entities), sources=sources, local=local_touches(db, keys),
     )

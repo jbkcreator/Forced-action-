@@ -16,8 +16,10 @@ touch with that person once. Cora reads it with the `get_contact_card` tool.
   - a BatchDialer contact id. On a record with a known landline, the GHL and BatchDialer ids only link (both systems
     can key a contact on the phone itself, so the id may just be the office line).
 - A known landline is kept on the card (`merge_key = false`) but never joins two people (an office line, a family
-  number). A call or `lending.contacts` row whose only identifier is a landline makes no contact of its own; its touches
-still reach every card that has that line. Two people who share one LLC become one contact, as the spec says.
+  number). A call or `lending.contacts` row whose only identifier is a landline makes no contact of its own. The card
+  lists the line (`shared: true`), but the timeline and live reads use only the person's own identifiers (merge keys),
+  so a touch on a shared line, whoever it was for, is on no one's timeline. Two people who share one LLC become one
+  contact, as the spec says.
 - `lending.contacts` is not changed. It stays the per-phone compliance record (opt-outs, DNC scrub, line type, pins),
   so a merge never moves an opt-out to another number. The new tables join back to it by phone.
 
