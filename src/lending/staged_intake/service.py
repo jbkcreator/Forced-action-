@@ -266,7 +266,9 @@ def queue_lookup(db: Session, application_id: int, kind: str, now: datetime, *, 
 
 
 def _queue_contract(db: Session, application_id: int, stored: Optional[StoredContract], now: datetime) -> None:
-    """The newest contract is the one read: a buyer's upload replaces the wholesaler's."""
+    """The newest contract is the one read: a buyer's upload replaces the wholesaler's. A read already running is
+    superseded too: its row goes back to pending (claim cleared), and the sweep drops the old result because its
+    claim no longer matches."""
     if stored is None:
         return
     status, result = (("skipped", {"reason": "quarantined"}) if stored.quarantined
@@ -274,7 +276,7 @@ def _queue_contract(db: Session, application_id: int, stored: Optional[StoredCon
     replaced = db.execute(text(
         "UPDATE lending.intake_lookups SET status = :status, result = :result, attempts = 0, next_attempt_at = NULL, "
         "claimed_at = NULL, last_error = NULL, updated_at = :now "
-        "WHERE application_id = :app AND kind = :kind AND status <> 'running'"),
+        "WHERE application_id = :app AND kind = :kind"),
         {"status": status, "result": json.dumps(result), "now": now, "app": application_id,
          "kind": LOOKUP_CONTRACT}).rowcount
     if not replaced:
@@ -427,13 +429,6 @@ class Stage1Result:
         return self.session_token is None
 
 
-def _open_application_for_lead(db: Session, lead_id: int) -> Optional[Application]:
-    """The newest unfinished application of a lead: a repeat Stage 1 (back button, double submit) continues it."""
-    found = db.execute(text("SELECT id FROM lending.intake_applications WHERE web_lead_id = :lead AND stage = :stage "
-                            "ORDER BY id DESC LIMIT 1"), {"lead": lead_id, "stage": STAGE1}).scalar()
-    return load(db, int(found)) if found is not None else None
-
-
 def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, consents: Consents, *,
                   writer: LeadWriter, contract: Optional[Upload], buyer_token: Optional[str], upload_dir: str,
                   evidence: RequestEvidence, now: datetime) -> Stage1Result:
@@ -448,15 +443,16 @@ def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, conse
         draft = _claim_buyer_draft(db, buyer_token, now)
         if draft is None:
             raise LinkGone()
+    # A repeat inside the lead's dedup window (back button, double tap, or someone else typing the same phone) links
+    # to the stored lead but always starts a new application: matching a phone proves nothing, so an earlier
+    # application's answers and session are never handed out. Its own session and resume link keep working.
     lead = writer.create(db, data, now)
-    if draft is None and not lead.created:
-        draft = _open_application_for_lead(db, lead.lead_id)
     base = draft.answers if draft is not None else {}
     merged = {**base, **{k: v for k, v in answers.items() if v is not None or k not in base}}
     application_id = draft.id if draft is not None else _insert_application(
         db, stage=DRAFT, answers=merged, partner_id=None, now=now)
     excluded = occupancy == OWNER_OCCUPIED
-    will_contact = lead.will_contact or (draft is not None and draft.will_contact and not excluded)
+    will_contact = lead.will_contact
     _write_answers(db, application_id, merged, consents, now, stage=EXCLUDED if excluded else STAGE1,
                    purpose=merged.get("purpose"), web_lead_id=lead.lead_id, will_contact=will_contact,
                    stage1_at=now)
@@ -471,8 +467,8 @@ def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, conse
     if merged.get("property_address"):
         queue_lookup(db, application_id, LOOKUP_PARCEL, now)
     session = issue_session(db, application_id, now)
-    logger.info("[staged-intake] stage 1 in: application %s lead %s created=%s referred=%s continued=%s",
-                application_id, lead.lead_id, lead.created, bool(buyer_token), draft is not None and not buyer_token)
+    logger.info("[staged-intake] stage 1 in: application %s lead %s created=%s referred=%s", application_id,
+                lead.lead_id, lead.created, bool(buyer_token))
     return Stage1Result(application_id, lead, session, stored)
 
 

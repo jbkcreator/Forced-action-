@@ -223,6 +223,19 @@ def test_the_staff_view_shows_standing_and_the_fallbacks() -> None:
     assert "5550142" not in text
 
 
+def test_the_staff_view_lists_every_stage2_answer_with_its_label() -> None:
+    from src.lending.staged_intake import service, show
+
+    answers = {"refi_kind": "rental", "payoff_amount": 210000, "current_value": 400000, "monthly_rent": 2800,
+               "loan_amount": 300000, "credit_band": "720-759", "phone": "+18135550142"}
+    app = service.Application(8, "stage2", "refi", None, answers, None, None, 102, loan_type="DSCR_RENTAL")
+    text = show.render(app, {})
+    for line in ("Current loan payoff: $210,000", "Current value: $400,000", "Monthly rent: $2,800",
+                 "Loan amount you need: $300,000", "Credit range: 720-759"):
+        assert line in text
+    assert "Budget left to finish" not in text and "5550142" not in text
+
+
 def test_the_entity_type_prefix_is_dropped_from_the_name() -> None:
     snapshot = _snapshot("active_member_managed.html")
     snapshot.name = "Florida Limited Liability Company OUTBACK STEAKHOUSE OF FLORIDA, LLC"

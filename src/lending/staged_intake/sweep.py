@@ -222,7 +222,7 @@ def _cache(db: Session, kind: str, key: str, result: Mapping[str, Any], now: dat
 
 def _finish(db: Session, lookup_id: int, status: str, result: Mapping[str, Any], now: datetime) -> None:
     db.execute(text("UPDATE lending.intake_lookups SET status = :status, result = :result, last_error = NULL, "
-                    "next_attempt_at = NULL, updated_at = :now WHERE id = :id AND status = 'running'"),
+                    "next_attempt_at = NULL, updated_at = :now WHERE id = :id AND status = 'running' AND claimed_at = :now"),
                {"status": status, "result": json.dumps(dict(result)), "now": now, "id": lookup_id})
     db.commit()
 
@@ -232,7 +232,7 @@ def _fail(db: Session, lookup_id: int, attempts: int, reason: str, now: datetime
     wait = LOOKUP_BACKOFF_MINUTES[min(attempts, len(LOOKUP_BACKOFF_MINUTES)) - 1]
     db.rollback()
     db.execute(text("UPDATE lending.intake_lookups SET status = 'failed', last_error = :reason, "
-                    "next_attempt_at = :next, updated_at = :now WHERE id = :id AND status = 'running'"),
+                    "next_attempt_at = :next, updated_at = :now WHERE id = :id AND status = 'running' AND claimed_at = :now"),
                {"reason": reason, "next": None if final else now + timedelta(minutes=wait), "now": now,
                 "id": lookup_id})
     db.commit()
@@ -244,7 +244,7 @@ def _release_until_tomorrow(db: Session, lookup_id: int, now: datetime) -> None:
     tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     db.rollback()
     db.execute(text("UPDATE lending.intake_lookups SET status = 'pending', attempts = attempts - 1, claimed_at = NULL, "
-                    "next_attempt_at = :next, updated_at = :now WHERE id = :id AND status = 'running'"),
+                    "next_attempt_at = :next, updated_at = :now WHERE id = :id AND status = 'running' AND claimed_at = :now"),
                {"next": tomorrow, "now": now, "id": lookup_id})
     db.commit()
 

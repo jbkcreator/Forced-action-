@@ -199,15 +199,27 @@ def test_honeypot_drops_the_submission(engine, client) -> None:
     assert page.status_code == 200 and _rows(engine, "intake_applications") == [] and client.writer.created == []
 
 
-def test_a_repeat_inside_the_dedup_window_links_to_the_stored_lead(engine, client, monkeypatch) -> None:
+def test_a_repeat_inside_the_dedup_window_links_to_the_stored_lead_in_a_new_application(engine, client,
+                                                                                         monkeypatch) -> None:
     writer = FakeLeadWriter(duplicate=True)
     monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
     _stage1(client)
     _stage1(client, {**STAGE1, "email": ""})
     apps = _rows(engine, "intake_applications")
-    assert len(apps) == 1 and apps[0]["web_lead_id"] == 101 and client.delivered == [101]
-    assert _answers(engine)["email"] == "mike@example.com"  # a blank repeat answer never erases the first one
-    assert sorted(row["kind"] for row in _rows(engine, "intake_lookups")) == ["parcel", "sunbiz"]
+    assert len(apps) == 2 and {app["web_lead_id"] for app in apps} == {101} and client.delivered == [101]
+    assert _answers(engine, 1)["email"] == "mike@example.com"
+
+
+def test_a_repeat_with_the_same_phone_never_opens_the_earlier_application(engine, client, monkeypatch) -> None:
+    writer = FakeLeadWriter(duplicate=True)
+    monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
+    first = _hidden(_stage1(client).text, "session")
+    client.post("/api/lending/apply/stage2", data={"session": first, "action": "save", "purchase_price": "180000"})
+    page = _stage1(client, {**STAGE1, "name": "Someone Else", "email": "other@example.com"})
+    second = _hidden(page.text, "session")
+    assert second != first and "180,000" not in page.text
+    client.post("/api/lending/apply/stage2", data={"session": second, "action": "save", "purchase_price": "1"})
+    assert _answers(engine, 1)["purchase_price"] == 180000 and _answers(engine, 1)["name"] != "Someone Else"
 
 
 def test_contract_upload_is_stored_scanned_and_queued_for_reading(engine, client) -> None:

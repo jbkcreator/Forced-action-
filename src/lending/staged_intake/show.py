@@ -1,6 +1,7 @@
 """Staff view of one staged-intake application (R1 1.8 Done-when: "Sunbiz standing attaches automatically").
 
-Prints the stage, purpose, loan type, referring partner and every background lookup with its result: Sunbiz
+Prints the stage, purpose, loan type, referring partner, every Stage 2 answer (labelled as on the form; money with
+$ and commas, choices by their label) and every background lookup with its result: Sunbiz
 standing ("not checked" after the last failed attempt), parcel facts ("not available" when off or failed) and the
 contract reading. No phone number, email or token is printed.
 
@@ -14,7 +15,7 @@ import logging
 from typing import Any, Optional
 
 from config.lending_staged_intake import (LOOKUP_CONTRACT, LOOKUP_FAILED, LOOKUP_PARCEL, LOOKUP_PENDING, LOOKUP_READY,
-                                         LOOKUP_RUNNING, LOOKUP_SKIPPED, LOOKUP_SUNBIZ)
+                                         LOOKUP_RUNNING, LOOKUP_SKIPPED, LOOKUP_SUNBIZ, Field)
 from src.lending.db import lending_session
 from src.lending.staged_intake import service
 
@@ -34,6 +35,22 @@ def _lookup_line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
     return f"{kind}: {json.dumps(result, default=str)}"
 
 
+def _answer(spec: Field, value: Any) -> str:
+    if spec.kind == "money" and isinstance(value, (int, float)):
+        return f"${int(value):,}"
+    if spec.kind == "select":
+        return dict(spec.options).get(value, str(value))
+    return str(value)
+
+
+def _deal_lines(application: service.Application) -> list[str]:
+    """The Stage 2 answers given so far, in form order; unanswered ones are left out."""
+    answers = application.answers
+    lines = [f"  {spec.label}: {_answer(spec, answers[spec.key])}"
+             for spec in service.stage2_fields(application.purpose) if answers.get(spec.key) not in (None, "")]
+    return ["deal details:", *lines] if lines else ["deal details: none yet"]
+
+
 def render(application: service.Application, lookups: dict[str, dict[str, Any]]) -> str:
     answers = application.answers
     lines = [
@@ -41,6 +58,7 @@ def render(application: service.Application, lookups: dict[str, dict[str, Any]])
         f" · loan type {application.loan_type or '-'} · web lead {application.web_lead_id or '-'}",
         f"referred by: {application.partner_name or '-'} · LLC: {answers.get('llc_name') or '-'}",
     ]
+    lines.extend(_deal_lines(application))
     lines.extend(_lookup_line(kind, lookups.get(kind)) for kind in (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT))
     return "\n".join(lines)
 

@@ -197,6 +197,25 @@ def test_a_replaced_contract_still_counts_its_paid_call(engine, ports, monkeypat
     assert len(ports.contract.calls) == 1 and _lookups(engine)["contract"]["status"] == "pending"
 
 
+def test_a_contract_replaced_while_the_old_one_is_read_is_queued_and_the_old_reading_dropped(engine, ports) -> None:
+    from src.lending.staged_intake import service
+    from src.lending.staged_intake.uploads import StoredContract
+
+    app_id = _application(engine, kinds=("contract",))
+
+    class ReplacedMidRead(FakeContractReader):
+        def read(self, stored_path, content_type):
+            with Session(engine) as db:  # the buyer uploads a new contract between claim and completion
+                service._queue_contract(db, app_id, StoredContract(upload_id=2, quarantine_reasons=()), NOW)
+                db.commit()
+            return super().read(stored_path, content_type)
+
+    ports.contract = ReplacedMidRead(ContractReading({"purchase_price": FieldReading(111000, 0.9)}))
+    _run(engine, ports)
+    contract = _lookups(engine)["contract"]
+    assert contract["status"] == "pending" and contract["result"] == {"upload_id": 2}
+
+
 def test_a_quarantined_contract_is_never_read(engine, ports) -> None:
     _application(engine, kinds=("contract",), upload_quarantined=True)
     _run(engine, ports)
