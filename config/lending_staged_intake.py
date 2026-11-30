@@ -20,9 +20,8 @@ class Field:
     required: bool = False
     options: tuple[tuple[str, str], ...] = field(default_factory=tuple)  # (value, label) for kind=select
     hint: Optional[str] = None
+    refi_kind: Optional[str] = None  # shown only for this refinance kind (the page hides it for the other)
 
-
-FIELD_KINDS = frozenset({"text", "email", "tel", "money", "int", "select", "textarea"})
 
 # Purposes the borrower picks; a refinance picks its kind in Stage 2 (decision D6: no new loan type).
 PURPOSE_FLIP, PURPOSE_GROUND_UP, PURPOSE_REFI, PURPOSE_OTHER = "flip", "ground_up", "refi", "other"
@@ -63,9 +62,6 @@ STAGE1_FIELDS: tuple[Field, ...] = (
     Field("purpose", "What is the loan for?", "select", required=True, options=tuple(PURPOSES.items())),
     Field("llc_name", "Your LLC's name (optional)", "text", hint="We check its Florida standing for you."),
 )
-# The Stage 1 keys the application stores; contract upload, occupancy and consent are handled in code.
-STAGE1_REQUIRED = frozenset(f.key for f in STAGE1_FIELDS if f.required)
-
 _MONEY_LOAN = Field("loan_amount", "Loan amount you need", "money")
 _CREDIT = Field("credit_band", "Credit range", "select", options=CREDIT_BANDS)
 _PROJECTS = Field("completed_projects", "Projects completed in the last 3 years", "int")
@@ -97,8 +93,8 @@ STAGE2_FIELDS_BY_PURPOSE: dict[str, tuple[Field, ...]] = {
         Field("refi_kind", "What are you refinancing?", "select", required=True, options=tuple(REFI_KINDS.items())),
         Field("payoff_amount", "Current loan payoff", "money"),
         Field("current_value", "Current value", "money"),
-        Field("monthly_rent", "Monthly rent (rental)", "money"),
-        Field("remaining_budget", "Budget left to finish (in progress)", "money"),
+        Field("monthly_rent", "Monthly rent", "money", refi_kind=REFI_RENTAL),
+        Field("remaining_budget", "Budget left to finish", "money", refi_kind=REFI_IN_PROGRESS),
         _MONEY_LOAN,
         _CREDIT,
     ),
@@ -120,8 +116,15 @@ SESSION_TOKEN_HOURS = 6  # the hidden token that carries a borrower from Stage 1
 BUYER_LINK_DAYS = 14
 RESUME_MAX_WRONG_TRIES = 3
 
-# Uploads (D11): one purchase contract per application.
+# Uploads (D11): one purchase contract per application. No HEIC: the reader cannot open it, and iPhones send a JPEG
+# when the page does not accept HEIC.
 MAX_CONTRACT_BYTES = 15 * 1024 * 1024
+CONTRACT_TYPES = {
+    ".pdf": {"application/pdf"},
+    ".jpg": {"image/jpeg"},
+    ".jpeg": {"image/jpeg"},
+    ".png": {"image/png"},
+}
 
 # Public form abuse limits (Partner Door values).
 RATE_LIMIT_SCOPE = "lending_staged_intake"
@@ -140,8 +143,11 @@ DAILY_CAP = {LOOKUP_PARCEL: 100, LOOKUP_CONTRACT: 100}  # live calls per UTC day
 SUNBIZ_CACHE_DAYS = 30
 PARCEL_CACHE_DAYS = 90
 
+LOOKUP_PENDING, LOOKUP_RUNNING, LOOKUP_READY, LOOKUP_FAILED, LOOKUP_SKIPPED = LOOKUP_STATUSES
+PAID_KINDS = (LOOKUP_PARCEL, LOOKUP_CONTRACT)
+
 # Sunbiz standing shown on the application (normalized from the portal's "Status" line).
 STANDING_ACTIVE, STANDING_INACTIVE, STANDING_NOT_FOUND = "ACTIVE", "INACTIVE", "NOT_FOUND"
 
-APPLICATION_STAGES = ("draft", "stage1", "stage2")
+APPLICATION_STAGES = ("draft", "stage1", "stage2", "excluded")  # excluded: owner-occupied, stopped after Stage 1
 TOKEN_PURPOSES = ("resume", "session", "buyer")

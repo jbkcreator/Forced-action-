@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from config.lending_staged_intake import DAILY_CAP, LOOKUP_MAX_ATTEMPTS
-from src.lending.models import (LendingBase, LendingIntakeApplication, LendingIntakeLookup, LendingIntakeLookupCache,
+from src.lending.models import (LendingBase, LendingIntakeApplication, LendingIntakeLookup, LendingIntakeLookupCache, LendingIntakePaidCall,
                                 LendingIntakeToken, LendingIntakeUpload)
 from src.lending.staged_intake import sweep
 from src.lending.staged_intake.ports import (ContractReading, FakeContractReader, FakeParcel, FakeSunbiz, FieldReading,
@@ -38,7 +38,7 @@ def engine():
         conn.execute(text(ENTITIES_DDL))
         conn.execute(text("CREATE TABLE lending.partners (id INTEGER PRIMARY KEY, name TEXT)"))
     LendingBase.metadata.create_all(engine, tables=[m.__table__ for m in (
-        LendingIntakeApplication, LendingIntakeToken, LendingIntakeLookup, LendingIntakeUpload,
+        LendingIntakeApplication, LendingIntakeToken, LendingIntakeLookup, LendingIntakeUpload, LendingIntakePaidCall,
         LendingIntakeLookupCache)])
     yield engine
     engine.dispose()
@@ -173,6 +173,28 @@ def test_the_daily_cap_holds_paid_calls_until_tomorrow(engine, ports, monkeypatc
     assert _run(engine, ports, now=NOW + timedelta(hours=1)) == 0
     _run(engine, ports, now=NOW + timedelta(days=1))
     assert ports.parcel.calls == ["1 First St, Tampa, FL", "2 Second St, Tampa, FL"]
+
+
+def test_no_parcel_provider_means_skipped(engine, ports) -> None:
+    ports.parcel = None
+    _application(engine, kinds=("parcel",))
+    _run(engine, ports, parcel_enabled=True)
+    assert _lookups(engine)["parcel"]["status"] == "skipped"
+
+
+def test_a_replaced_contract_still_counts_its_paid_call(engine, ports, monkeypatch) -> None:
+    from src.lending.staged_intake import service
+    from src.lending.staged_intake.uploads import StoredContract
+
+    monkeypatch.setitem(DAILY_CAP, "contract", 1)
+    app_id = _application(engine, kinds=("contract",))
+    _run(engine, ports)
+    with Session(engine) as db:
+        service._queue_contract(db, app_id, StoredContract(upload_id=1, quarantine_reasons=()), NOW)
+        db.commit()
+    assert _lookups(engine)["contract"]["status"] == "pending"
+    _run(engine, ports, now=NOW + timedelta(minutes=5))
+    assert len(ports.contract.calls) == 1 and _lookups(engine)["contract"]["status"] == "pending"
 
 
 def test_a_quarantined_contract_is_never_read(engine, ports) -> None:

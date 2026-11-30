@@ -218,9 +218,9 @@ def create_buyer_link(
     contract: Optional[UploadFile] = File(default=None),
     db: Session = Depends(get_lending_db),
 ) -> HTMLResponse:
-    from src.api.lending_intake_router import link_base, read_upload
     from src.lending.staged_intake import service as intake
-    from src.lending.staged_intake.uploads import InvalidUpload, alert_quarantined, present
+    from src.lending.staged_intake.uploads import InvalidUpload, alert_quarantined, validate_contract
+    from src.lending.staged_intake.web import form_errors, link_base, read_upload
 
     enforce_or_429(request, RATE_LIMIT_SCOPE, RATE_LIMIT_PER_WINDOW, RATE_LIMIT_WINDOW_SECONDS)
     partner = partner_for_token(db, token)
@@ -228,15 +228,14 @@ def create_buyer_link(
         return _inactive()
     values = {"property_address": property_address, "purchase_price": purchase_price}
     try:
-        upload = present(read_upload(contract))
+        upload = validate_contract(read_upload(contract))
         buyer_token, stored = intake.create_buyer_link(
             db, partner.id, values, upload, upload_dir=get_settings().lending_intake_upload_dir,
             now=datetime.now(timezone.utc))
         db.commit()
     except (intake.InvalidIntake, InvalidUpload) as error:
         db.rollback()
-        problems = error.errors if isinstance(error, intake.InvalidIntake) else [str(error)]
-        return _buyer_page(token, values=values, errors=problems, status_code=400)
+        return _buyer_page(token, values=values, errors=form_errors(error), status_code=400)
     except Exception as error:
         db.rollback()
         logger.error("[partner-door] buyer link not created partner=%s (%s)", partner.id, type(error).__name__)

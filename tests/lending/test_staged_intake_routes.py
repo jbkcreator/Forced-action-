@@ -23,7 +23,7 @@ from config.settings import get_settings
 from src.api import lending_intake_router, lending_partner_router
 from src.lending import partners
 from src.lending.db import get_lending_db
-from src.lending.models import (LendingBase, LendingIntakeApplication, LendingIntakeLookup, LendingIntakeLookupCache,
+from src.lending.models import (LendingBase, LendingIntakeApplication, LendingIntakeLookup, LendingIntakeLookupCache, LendingIntakePaidCall,
                                 LendingIntakeToken, LendingIntakeUpload)
 from src.lending.staged_intake import service
 from src.lending.staged_intake.ports import ContractReading, FakeLeadWriter, FakeNotifier, FieldReading
@@ -34,7 +34,7 @@ PARTNERS_DDL = """CREATE TABLE lending.partners (id INTEGER PRIMARY KEY AUTOINCR
     referral_terms TEXT, sms_consent BOOLEAN NOT NULL DEFAULT 0, active BOOLEAN NOT NULL DEFAULT 1, created_by TEXT,
     token_hash TEXT NOT NULL UNIQUE, token_revoked_at TIMESTAMP, is_test BOOLEAN NOT NULL DEFAULT 0,
     created_at TIMESTAMP, updated_at TIMESTAMP)"""
-INTAKE_TABLES = [m.__table__ for m in (LendingIntakeApplication, LendingIntakeToken, LendingIntakeLookup,
+INTAKE_TABLES = [m.__table__ for m in (LendingIntakeApplication, LendingIntakeToken, LendingIntakeLookup, LendingIntakePaidCall,
                                        LendingIntakeUpload, LendingIntakeLookupCache)]
 
 STAGE1 = {
@@ -167,10 +167,29 @@ def test_a_missing_required_answer_reshows_the_form_with_the_error(engine, clien
     assert _rows(engine, "intake_applications") == [] and client.writer.created == []
 
 
-def test_owner_occupied_is_saved_and_not_delivered(engine, client) -> None:
-    _stage1(client, {**STAGE1, "occupancy": "yes"})
+def test_owner_occupied_is_saved_stopped_and_never_looked_up(engine, client) -> None:
+    page = _stage1(client, {**STAGE1, "occupancy": "yes"},
+                   files={"contract": ("contract.pdf", io.BytesIO(PDF), "application/pdf")})
+    assert "business-purpose loans" in page.text and 'name="session"' not in page.text
     assert client.writer.created[0].occupancy == "owner_occupied"
     assert client.delivered == []
+    assert _rows(engine, "intake_applications")[0]["stage"] == "excluded"
+    assert _rows(engine, "intake_lookups") == [] and _rows(engine, "intake_uploads") == []
+
+
+def test_the_thank_you_page_promises_contact_only_when_the_lead_will_be_contacted(engine, client) -> None:
+    session = _hidden(_stage1(client, {**STAGE1, "sms_consent": "", "call_consent": ""}).text, "session")
+    page = client.post("/api/lending/apply/stage2", data={"session": session, "action": "submit"})
+    assert "We received your details" in page.text and "in touch" not in page.text
+    session = _hidden(_stage1(client, {**STAGE1, "phone": "813-555-0199"}).text, "session")
+    page = client.post("/api/lending/apply/stage2", data={"session": session, "action": "submit"})
+    assert "in touch" in page.text
+
+
+def test_a_heic_contract_is_refused_and_the_page_asks_for_pdf_or_photo(engine, client) -> None:
+    page = _stage1(client, files={"contract": ("c.heic", io.BytesIO(b"heic"), "image/heic")})
+    assert page.status_code == 400 and "PDF, JPG or PNG" in page.text
+    assert 'accept=".pdf,.jpg,.jpeg,.png"' in client.get("/api/lending/apply").text
 
 
 def test_honeypot_drops_the_submission(engine, client) -> None:
@@ -182,9 +201,11 @@ def test_a_repeat_inside_the_dedup_window_links_to_the_stored_lead(engine, clien
     writer = FakeLeadWriter(duplicate=True)
     monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
     _stage1(client)
-    _stage1(client)
+    _stage1(client, {**STAGE1, "email": ""})
     apps = _rows(engine, "intake_applications")
-    assert [a["web_lead_id"] for a in apps] == [101, 101] and client.delivered == [101]
+    assert len(apps) == 1 and apps[0]["web_lead_id"] == 101 and client.delivered == [101]
+    assert _answers(engine)["email"] == "mike@example.com"  # a blank repeat answer never erases the first one
+    assert sorted(row["kind"] for row in _rows(engine, "intake_lookups")) == ["parcel", "sunbiz"]
 
 
 def test_contract_upload_is_stored_scanned_and_queued_for_reading(engine, client) -> None:
@@ -244,7 +265,12 @@ def test_refinance_maps_to_dscr_or_bridge(engine, client, refi_kind, loan_type) 
     app = _rows(engine, "intake_applications")[0]
     assert app["stage"] == "stage2" and app["refi_kind"] == refi_kind
     assert service.loan_type_of(app["purpose"], app["refi_kind"]).value == loan_type
-    assert _answers(engine)["payoff_amount"] == 150000 and _answers(engine)["loan_type"] == loan_type
+    assert _answers(engine)["payoff_amount"] == 150000 and app["loan_type"] == loan_type
+
+
+def test_refinance_rent_and_remaining_budget_belong_to_their_kind(client) -> None:
+    page = _stage1(client, {**STAGE1, "purpose": "refi"}).text
+    assert 'data-refi-kind="rental"' in page and 'data-refi-kind="in_progress"' in page
 
 
 def test_refinance_without_its_kind_is_refused(engine, client) -> None:
@@ -290,6 +316,7 @@ def test_contract_suggestions_prefill_only_empty_fields(engine, client) -> None:
                                                           "earnest_money": "7000"})
     assert 'name="purchase_price" value="$180,000"' in page.text and "From your contract" in page.text
     assert 'name="earnest_money" value="$7,000"' in page.text
+    assert "999 Other Rd" in page.text  # the contract's address differs from the typed one: shown for checking
     assert _answers(engine)["purchase_price"] is None  # a suggestion is shown, never saved until the borrower submits
 
 
@@ -321,8 +348,8 @@ def test_resume_asks_for_the_last_four_digits_before_showing_anything(engine, cl
 
 def test_three_wrong_tries_lock_the_resume_link(engine, client) -> None:
     token = _save(client)
-    for _ in range(3):
-        assert client.post(f"/api/lending/apply/resume/{token}", data={"last4": "9999"}).status_code == 400
+    codes = [client.post(f"/api/lending/apply/resume/{token}", data={"last4": "9999"}).status_code for _ in range(3)]
+    assert codes == [400, 400, 403]
     page = client.post(f"/api/lending/apply/resume/{token}", data={"last4": "0142"})
     assert page.status_code == 404 and "45,000" not in page.text
 

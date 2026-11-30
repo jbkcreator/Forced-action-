@@ -38,6 +38,8 @@ from config.lending_after_hours_conversation import (CHANNELS as CONVERSATION_CH
                                                      STATES as CONVERSATION_STATES)
 from config.lending_cohorts import REPLACEMENT_REQUESTED, REPLACEMENT_STATUSES
 from config.lending_text_back import SLOT_HOLDING_SQL
+from config.lending_staged_intake import (APPLICATION_STAGES as INTAKE_APPLICATION_STAGES, LOOKUP_KINDS as INTAKE_LOOKUP_KINDS,
+                                         LOOKUP_STATUSES as INTAKE_LOOKUP_STATUSES, TOKEN_PURPOSES as INTAKE_TOKEN_PURPOSES)
 from src.lending.contracts import DeclineReason, LoanStage
 
 LENDING_SCHEMA = "lending"
@@ -2466,8 +2468,18 @@ class LendingClayEnrichment(LendingBase):
     )
 
 
+from sqlalchemy import false  # noqa: E402  (R1 1.8 server defaults below)
+
 # R1 1.8: BIGINT in PostgreSQL, INTEGER on SQLite so the intake tests' create_all gets a rowid primary key.
 _INTAKE_ID = BigInteger().with_variant(Integer, "sqlite")
+
+
+def _in_list(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+def _intake_fk() -> ForeignKey:
+    return ForeignKey("lending.intake_applications.id")
 
 
 class LendingIntakeApplication(LendingBase):
@@ -2475,8 +2487,8 @@ class LendingIntakeApplication(LendingBase):
 
     ``answers`` is a JSON object of the Stage 1 and Stage 2 answers (an unknown answer is absent or null). Stage 1
     submit creates the website lead (``web_lead_id``) through the existing web-lead path; a wholesaler's buyer link
-    starts the row as a ``draft`` with ``partner_id`` set. Times are always written by the application, never by the
-    database, so the same SQL runs on SQLite in tests."""
+    starts the row as a ``draft`` with ``partner_id`` set; an owner-occupied answer stops it as ``excluded``. Times are
+    always written by the application, never by the database, so the same SQL runs on SQLite in tests."""
 
     __tablename__ = "intake_applications"
 
@@ -2484,17 +2496,19 @@ class LendingIntakeApplication(LendingBase):
     stage: Mapped[str] = mapped_column(String(10), nullable=False, default="draft")
     purpose: Mapped[Optional[str]] = mapped_column(String(20))
     refi_kind: Mapped[Optional[str]] = mapped_column(String(20))
+    loan_type: Mapped[Optional[str]] = mapped_column(String(30))  # LoanType value, set at Stage 2 submit
     answers: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     partner_id: Mapped[Optional[int]] = mapped_column(BigInteger)  # the wholesaler whose buyer link started it
     web_lead_id: Mapped[Optional[int]] = mapped_column(BigInteger)
-    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    will_contact: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())  # the lead may be followed up
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())  # Q35 reporting flag
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
     stage1_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     stage2_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint("stage IN ('draft', 'stage1', 'stage2')", name="ck_lending_intake_applications_stage"),
+        CheckConstraint(f"stage IN ({_in_list(INTAKE_APPLICATION_STAGES)})", name="ck_lending_intake_applications_stage"),
         Index("ix_lending_intake_applications_web_lead_id", "web_lead_id"),
     )
 
@@ -2507,32 +2521,32 @@ class LendingIntakeToken(LendingBase):
     __tablename__ = "intake_tokens"
 
     id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
-    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    application_id: Mapped[int] = mapped_column(BigInteger, _intake_fk(), nullable=False)
     purpose: Mapped[str] = mapped_column(String(10), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    wrong_tries: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    wrong_tries: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
     __table_args__ = (
-        CheckConstraint("purpose IN ('resume', 'session', 'buyer')", name="ck_lending_intake_tokens_purpose"),
+        CheckConstraint(f"purpose IN ({_in_list(INTAKE_TOKEN_PURPOSES)})", name="ck_lending_intake_tokens_purpose"),
         Index("ix_lending_intake_tokens_application_id", "application_id"),
     )
 
 
 class LendingIntakeLookup(LendingBase):
     """R1 1.8: one background lookup per application and kind (sunbiz / parcel / contract), run by the intake sweep
-    with retry and backoff. ``result`` is JSON; ``live_call_at`` marks a paid call, counted toward the daily cap."""
+    with retry and backoff. ``result`` is JSON; ``live_call_at`` marks the row's last paid call."""
 
     __tablename__ = "intake_lookups"
 
     id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
-    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    application_id: Mapped[int] = mapped_column(BigInteger, _intake_fk(), nullable=False)
     kind: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")
-    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     live_call_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -2542,11 +2556,24 @@ class LendingIntakeLookup(LendingBase):
 
     __table_args__ = (
         UniqueConstraint("application_id", "kind", name="uq_lending_intake_lookups_application_kind"),
-        CheckConstraint("kind IN ('sunbiz', 'parcel', 'contract')", name="ck_lending_intake_lookups_kind"),
-        CheckConstraint("status IN ('pending', 'running', 'ready', 'failed', 'skipped')",
-                        name="ck_lending_intake_lookups_status"),
+        CheckConstraint(f"kind IN ({_in_list(INTAKE_LOOKUP_KINDS)})", name="ck_lending_intake_lookups_kind"),
+        CheckConstraint(f"status IN ({_in_list(INTAKE_LOOKUP_STATUSES)})", name="ck_lending_intake_lookups_status"),
         Index("ix_lending_intake_lookups_due", "status", "next_attempt_at"),
     )
+
+
+class LendingIntakePaidCall(LendingBase):
+    """R1 1.8: one row per paid lookup call (ATTOM, Claude), written before the call. The daily caps count these, so a
+    replaced lookup row can never hide a call already made."""
+
+    __tablename__ = "intake_paid_calls"
+
+    id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    application_id: Mapped[int] = mapped_column(BigInteger, _intake_fk(), nullable=False)
+    called_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_lending_intake_paid_calls_kind_called_at", "kind", "called_at"),)
 
 
 class LendingIntakeUpload(LendingBase):
@@ -2556,7 +2583,7 @@ class LendingIntakeUpload(LendingBase):
     __tablename__ = "intake_uploads"
 
     id: Mapped[int] = mapped_column(_INTAKE_ID, primary_key=True, autoincrement=True)
-    application_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    application_id: Mapped[int] = mapped_column(BigInteger, _intake_fk(), nullable=False)
     original_name: Mapped[str] = mapped_column(String(200), nullable=False)
     stored_path: Mapped[str] = mapped_column(String(500), nullable=False)
     content_type: Mapped[str] = mapped_column(String(80), nullable=False)

@@ -211,8 +211,8 @@ def test_a_failed_email_still_lets_the_text_go(monkeypatch) -> None:
 def test_the_staff_view_shows_standing_and_the_fallbacks() -> None:
     from src.lending.staged_intake import service, show
 
-    app = service.Application(7, "stage2", "flip", None, {"llc_name": "Oak Holdings LLC", "loan_type": "FIX_AND_FLIP",
-                                                         "phone": "+18135550142"}, 1, "Maria Lopez", 101)
+    app = service.Application(7, "stage2", "flip", None, {"llc_name": "Oak Holdings LLC", "phone": "+18135550142"},
+                              1, "Maria Lopez", 101, loan_type="FIX_AND_FLIP")
     text = show.render(app, {
         "sunbiz": {"status": "ready", "result": {"standing": "ACTIVE", "doc_number": "L23000123456"}},
         "parcel": {"status": "skipped", "result": {"reason": "parcel lookup off"}},

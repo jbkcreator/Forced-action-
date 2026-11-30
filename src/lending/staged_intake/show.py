@@ -13,7 +13,8 @@ import json
 import logging
 from typing import Any, Optional
 
-from config.lending_staged_intake import LOOKUP_CONTRACT, LOOKUP_PARCEL, LOOKUP_SUNBIZ
+from config.lending_staged_intake import (LOOKUP_CONTRACT, LOOKUP_FAILED, LOOKUP_PARCEL, LOOKUP_PENDING, LOOKUP_READY,
+                                         LOOKUP_RUNNING, LOOKUP_SKIPPED, LOOKUP_SUNBIZ)
 from src.lending.db import lending_session
 from src.lending.staged_intake import service
 
@@ -22,13 +23,13 @@ logger = logging.getLogger(__name__)
 _FALLBACK = {LOOKUP_SUNBIZ: "not checked", LOOKUP_PARCEL: "not available", LOOKUP_CONTRACT: "not read"}
 
 
-def _line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
+def _lookup_line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
     if lookup is None:
         return f"{kind}: not requested"
     status, result = lookup["status"], lookup["result"] or {}
-    if status != "ready":
-        detail = f" ({result['reason']})" if status == "skipped" and "reason" in result else ""
-        pending = status in {"pending", "running"} or (status == "failed" and "upload_id" in result)
+    if status != LOOKUP_READY:
+        detail = f" ({result['reason']})" if status == LOOKUP_SKIPPED and "reason" in result else ""
+        pending = status in {LOOKUP_PENDING, LOOKUP_RUNNING} or (status == LOOKUP_FAILED and "upload_id" in result)
         return f"{kind}: {'in progress' if pending else _FALLBACK[kind]}{detail}"
     return f"{kind}: {json.dumps(result, default=str)}"
 
@@ -37,10 +38,10 @@ def render(application: service.Application, lookups: dict[str, dict[str, Any]])
     answers = application.answers
     lines = [
         f"application {application.id} · stage {application.stage} · purpose {application.purpose or '-'}"
-        f" · loan type {answers.get('loan_type') or '-'} · web lead {application.web_lead_id or '-'}",
+        f" · loan type {application.loan_type or '-'} · web lead {application.web_lead_id or '-'}",
         f"referred by: {application.partner_name or '-'} · LLC: {answers.get('llc_name') or '-'}",
     ]
-    lines.extend(_line(kind, lookups.get(kind)) for kind in (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT))
+    lines.extend(_lookup_line(kind, lookups.get(kind)) for kind in (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT))
     return "\n".join(lines)
 
 

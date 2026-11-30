@@ -1,7 +1,7 @@
 """The purchase contract attached to an application: check, store, scan (R1 1.7 injection scan), record.
 
 A file the scan quarantines is kept on disk and never opened again by any reader; the scan fails closed (a scan
-error quarantines). Same file types as the Partner Door, one file, up to ``MAX_CONTRACT_BYTES``.
+error quarantines). PDF, JPG or PNG (``CONTRACT_TYPES``), one file, up to ``MAX_CONTRACT_BYTES``.
 """
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from config.lending_partners import UPLOAD_TYPES
-from config.lending_staged_intake import MAX_CONTRACT_BYTES
+
+from config.lending_staged_intake import CONTRACT_TYPES, MAX_CONTRACT_BYTES
 from src.lending.packaging.packet_validator import DocInput, Outcome, validate_injection_only
 from src.lending.partners import Upload
 
@@ -42,13 +42,13 @@ class StoredContract:
         return bool(self.quarantine_reasons)
 
 
-def present(upload: Optional[Upload]) -> Optional[Upload]:
+def validate_contract(upload: Optional[Upload]) -> Optional[Upload]:
     """The upload, or None for an empty file input. Raises InvalidUpload for a wrong type or an oversize file."""
     if upload is None or not upload.original_name or not upload.data:
         return None
-    allowed = UPLOAD_TYPES.get(Path(upload.original_name).suffix.lower())
+    allowed = CONTRACT_TYPES.get(Path(upload.original_name).suffix.lower())
     if allowed is None or (upload.content_type or "").lower() not in allowed:
-        raise InvalidUpload("The contract must be a PDF, JPG, PNG or HEIC file.")
+        raise InvalidUpload("The contract must be a PDF, JPG or PNG file.")
     if len(upload.data) > MAX_CONTRACT_BYTES:
         raise InvalidUpload(f"The contract must be {MAX_CONTRACT_BYTES // (1024 * 1024)} MB or less.")
     return upload

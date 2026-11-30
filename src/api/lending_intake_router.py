@@ -27,6 +27,9 @@ from sqlalchemy.orm import Session
 from config.lending_occupancy import WEB_QUESTION
 from config.lending_staged_intake import (
     LOOKUP_CONTRACT,
+    LOOKUP_FAILED,
+    LOOKUP_PENDING,
+    LOOKUP_RUNNING,
     MAX_CONTRACT_BYTES,
     PURPOSES,
     RATE_LIMIT_PER_WINDOW,
@@ -38,11 +41,12 @@ from config.lending_staged_intake import (
 from config.lending_web import AI_CALL_CONSENT_TEXT, CALL_CONSENT_TEXT, SMS_CONSENT_TEXT
 from config.settings import get_settings
 from src.lending.db import get_lending_db
-from src.lending.partners import Upload
 from src.lending.staged_intake import service
 from src.lending.staged_intake.ports import LeadWriter, ResumeNotifier
-from src.lending.staged_intake.uploads import InvalidUpload, StoredContract, alert_quarantined, present
-from src.services.rate_limit import client_ip, enforce_or_429
+from src.lending.staged_intake.service import ResumeStatus
+from src.lending.staged_intake.uploads import InvalidUpload, StoredContract, alert_quarantined, validate_contract
+from src.lending.staged_intake.web import evidence_of, form_errors, link_base, read_upload
+from src.services.rate_limit import enforce_or_429
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +118,10 @@ def deliver_in_background(lead_id: int) -> None:
 
 def send_alerts_in_background(stored: Optional[StoredContract], night: bool) -> None:
     """After the response: the quarantine alert, and the night responder's first question. Never raises."""
-    alert_quarantined(stored)
+    try:
+        alert_quarantined(stored)
+    except Exception as exc:
+        logger.error("[staged-intake] quarantine alert failed (%s)", type(exc).__name__)
     if night:
         try:
             from src.lending.after_hours_responder import run_send_cycle_now
@@ -126,17 +133,6 @@ def send_alerts_in_background(stored: Optional[StoredContract], night: bool) -> 
 
 def _enabled() -> bool:
     return bool(get_settings().lending_staged_intake_enabled)
-
-
-def link_base(request: Request) -> str:
-    return (get_settings().lending_intake_link_base_url or str(request.base_url)).rstrip("/")
-
-
-def read_upload(upload: Optional[UploadFile]) -> Optional[Upload]:
-    if upload is None:
-        return None
-    data = upload.file.read(MAX_CONTRACT_BYTES + 1)  # one byte past the limit: oversize is detected without reading all
-    return Upload(original_name=upload.filename or "", content_type=upload.content_type or "", data=data)
 
 
 def _stage1_page(values: dict[str, Any], *, errors: Optional[list[str]] = None, buyer_token: Optional[str] = None,
@@ -155,7 +151,8 @@ def _stage2_page(db: Session, application: service.Application, session_token: s
                 values=values if values is not None else application.answers, errors=errors or [],
                 suggested=service.suggestions(db, application), session=session_token, fresh=fresh,
                 purpose_label=PURPOSES.get(application.purpose or "", "Your loan"),
-                contract_pending=contract in {"pending", "running", "failed"})
+                contract_address=service.contract_address_note(db, application),
+                contract_pending=contract in {LOOKUP_PENDING, LOOKUP_RUNNING, LOOKUP_FAILED})
 
 
 # --------------------------------------------------------------------------- Stage 1
@@ -207,19 +204,17 @@ def _stage1(request: Request, background_tasks: BackgroundTasks, db: Session, fo
     values = {**form, "email": form.get("email")}
     try:
         answers, occupancy = service.parse_stage1(form)
-        upload = present(read_upload(contract))
+        upload = validate_contract(read_upload(contract))
         ticked = {box["name"]: str(form.get(box["name"], "")).lower() in _YES for box in CONSENT_BOXES}
         consents = service.Consents(sms=ticked["sms_consent"], call=ticked["call_consent"],
                                     ai_call=ticked["ai_call_consent"], deal_drop=ticked["deal_drop_optin"])
         result = service.submit_stage1(
             db, answers, occupancy, consents, writer=lead_writer(), contract=upload, buyer_token=buyer_token,
-            upload_dir=get_settings().lending_intake_upload_dir, ip_address=client_ip(request),
-            user_agent=request.headers.get("user-agent"), page_url=str(request.url).split("?")[0], now=_now())
+            upload_dir=get_settings().lending_intake_upload_dir, evidence=evidence_of(request), now=_now())
         db.commit()
     except (service.InvalidIntake, InvalidUpload) as exc:
         db.rollback()
-        errors = exc.errors if isinstance(exc, service.InvalidIntake) else [str(exc)]
-        return _stage1_page(values, errors=errors, buyer_token=buyer_token, status_code=400)
+        return _stage1_page(values, errors=form_errors(exc), buyer_token=buyer_token, status_code=400)
     except service.LinkGone:
         db.rollback()
         return _gone()
@@ -231,6 +226,8 @@ def _stage1(request: Request, background_tasks: BackgroundTasks, db: Session, fo
     if result.lead.deliver:
         background_tasks.add_task(deliver_in_background, result.lead.lead_id)
     background_tasks.add_task(send_alerts_in_background, result.contract, result.lead.night_conversation)
+    if result.excluded:
+        return page("business_only.html")
     application = service.load(db, result.application_id)
     return _stage2_page(db, application, result.session_token, fresh=True)
 
@@ -266,7 +263,7 @@ def submit_stage2(request: Request, background_tasks: BackgroundTasks,
     if result.deliver and application.web_lead_id is not None:
         background_tasks.add_task(deliver_in_background, application.web_lead_id)
     if action == service.SUBMIT:
-        return page("done.html", will_contact=application.consents.sms or application.consents.call)
+        return page("done.html", will_contact=application.will_contact)
     if resume_token is not None:
         link = f"{link_base(request)}/api/lending/apply/resume/{resume_token}"
         answers = result.application.answers
@@ -294,13 +291,13 @@ def resume_check(token: str, request: Request, last4: str = Form(default=""),
     enforce_or_429(request, RATE_LIMIT_SCOPE, RATE_LIMIT_PER_WINDOW, RATE_LIMIT_WINDOW_SECONDS)
     check = service.verify_resume(db, token, last4, _now())
     db.commit()
-    if check.status == "ok":
+    if check.status is ResumeStatus.OK:
         return _stage2_page(db, check.application, check.session_token)
-    if check.status == "wrong":
+    if check.status is ResumeStatus.WRONG:
         return page("verify.html", status_code=400, token=token,
                     errors=[f"Those digits don't match. {check.tries_left} tries left."])
-    if check.status == "locked":
-        return page("inactive.html", status_code=400,
+    if check.status is ResumeStatus.LOCKED:
+        return page("inactive.html", status_code=403,
                     message="Too many tries: this link is now locked. Please start a new application or call "
                             "(656) 221-1100.")
     return _gone()

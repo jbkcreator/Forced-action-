@@ -16,7 +16,6 @@ from config.settings import get_settings
 from src.lending.db import lending_session
 from src.lending.staged_intake.contract_reader import ClaudeContractReader
 from src.lending.staged_intake.parcel_lookup import default_parcel
-from src.lending.staged_intake.ports import FakeParcel
 from src.lending.staged_intake.sunbiz_lookup import PlaywrightSunbiz
 from src.lending.staged_intake.sweep import Ports, run_sweep
 
@@ -29,9 +28,9 @@ def post_intake_note(message: str) -> bool:
     if not (settings.lending_intake_channel and settings.lending_slack_bot_token):
         logger.debug("[staged-intake] intake channel not set: note not posted")
         return False
-    from src.lending.ops_alerts import _post
+    from src.lending.ops_alerts import post_to_channel
 
-    return _post(settings.lending_intake_channel, "LENDING_INTAKE_CHANNEL", message)
+    return post_to_channel(settings.lending_intake_channel, "LENDING_INTAKE_CHANNEL", message)
 
 
 def run() -> int:
@@ -39,7 +38,7 @@ def run() -> int:
     if not settings.lending_staged_intake_enabled:
         return 0
     parcel = default_parcel()
-    ports = Ports(sunbiz=PlaywrightSunbiz(), parcel=parcel or FakeParcel(), contract=ClaudeContractReader())
+    ports = Ports(sunbiz=PlaywrightSunbiz(), parcel=parcel, contract=ClaudeContractReader())
     try:
         with lending_session() as db:
             ran = run_sweep(db, ports=ports, parcel_enabled=bool(settings.lending_parcel_lookup_enabled and parcel),

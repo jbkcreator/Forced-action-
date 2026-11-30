@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import base64
 import logging
-import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from config.lending_staged_intake import CONTRACT_FIELDS
+from src.lending.staged_intake.money import parse_money
 from src.lending.staged_intake.ports import ContractReading, FieldReading, LookupFailed
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 TASK_TYPE = "lending_contract_extraction"
 TOOL_NAME = "record_contract_fields"
 _IMAGE_TYPES = {"image/jpeg", "image/png"}
-_MONEY = re.compile(r"^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?$")
 _MONEY_FIELDS = {"purchase_price", "earnest_money"}
 
 _FIELD_SCHEMA = {
@@ -59,12 +58,12 @@ def _value(key: str, raw: Any) -> Any:
     if key not in _MONEY_FIELDS:
         text = str(raw).strip()[:200]
         return text or None
-    if isinstance(raw, (int, float)):
-        return int(raw) if raw > 0 else None
-    match = _MONEY.match(str(raw).strip())
-    if not match:
+    if isinstance(raw, (int, float)) and raw <= 0:
+        return None
+    amount = parse_money(raw)
+    if amount is None:
         raise ValueError(key)
-    return int(float(match.group(1).replace(",", "") + (match.group(2) or "")))
+    return amount
 
 
 def _reading(tool_input: dict[str, Any]) -> ContractReading:

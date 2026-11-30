@@ -1,5 +1,5 @@
 """R1 1.8 staged intake: ``lending.intake_applications``, ``intake_tokens``, ``intake_lookups``, ``intake_uploads`` and
-``intake_lookup_cache``. Models in ``src/lending/models.py`` (``LendingIntake*``). Idempotent; adds no foreign key to
+``intake_lookup_cache`` + ``intake_paid_calls``. Models in ``src/lending/models.py`` (``LendingIntake*``). Idempotent; adds no foreign key to
 ``web_leads`` or ``partners`` so it can run in any order. Apply to the staging database (``distress_dev``) first.
 
 Usage:
@@ -34,9 +34,11 @@ def apply_to(conn: Connection, schema: str = LENDING_SCHEMA) -> None:
                         CONSTRAINT ck_lending_intake_applications_stage CHECK (stage IN ({_in(APPLICATION_STAGES)})),
             purpose     varchar(20),
             refi_kind   varchar(20),
+            loan_type   varchar(30),
             answers     text        NOT NULL DEFAULT '{{}}',
             partner_id  bigint,
             web_lead_id bigint,
+            will_contact boolean    NOT NULL DEFAULT false,
             is_test     boolean     NOT NULL DEFAULT false,
             created_at  timestamptz NOT NULL DEFAULT now(),
             updated_at  timestamptz NOT NULL DEFAULT now(),
@@ -74,7 +76,13 @@ def apply_to(conn: Connection, schema: str = LENDING_SCHEMA) -> None:
             CONSTRAINT uq_lending_intake_lookups_application_kind UNIQUE (application_id, kind)
         )""",
         f"CREATE INDEX IF NOT EXISTS ix_lending_intake_lookups_due ON {s}.intake_lookups (status, next_attempt_at)",
-        f"CREATE INDEX IF NOT EXISTS ix_lending_intake_lookups_live_call ON {s}.intake_lookups (kind, live_call_at)",
+        f"""CREATE TABLE IF NOT EXISTS {s}.intake_paid_calls (
+            id             bigserial PRIMARY KEY,
+            kind           varchar(10) NOT NULL,
+            application_id bigint      NOT NULL REFERENCES {s}.intake_applications (id),
+            called_at      timestamptz NOT NULL
+        )""",
+        f"CREATE INDEX IF NOT EXISTS ix_lending_intake_paid_calls_kind_called_at ON {s}.intake_paid_calls (kind, called_at)",
         f"""CREATE TABLE IF NOT EXISTS {s}.intake_uploads (
             id                bigserial PRIMARY KEY,
             application_id    bigint       NOT NULL REFERENCES {s}.intake_applications (id),

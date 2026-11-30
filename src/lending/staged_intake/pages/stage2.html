@@ -4,6 +4,7 @@
 {% block content %}
 <h1>{% if fresh %}Got it. A few more details{% else %}Your deal{% endif %}</h1>
 <p class="lead">{{ purpose_label }}. These help us match the right lender. Skip what you don't know; you can save and finish later.</p>
+{% if contract_address %}<p class="hint">Your contract shows the property as <strong>{{ contract_address }}</strong>. If that is the right address, call us so we can correct it.</p>{% endif %}
 {% if contract_pending %}<p class="hint">We're reading your contract. Tap "Check my contract" in a minute to see what we found.</p>{% endif %}
 {{ errors_box(errors) }}
 <form id="stage2" method="post" action="/api/lending/apply/stage2" data-lock>

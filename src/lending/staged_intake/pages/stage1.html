@@ -10,8 +10,8 @@
   <fieldset>
     {% for spec in fields %}{{ field_input(spec, values) }}{% endfor %}
     <label for="f-contract">Purchase contract (optional)</label>
-    <input id="f-contract" name="contract" type="file" accept=".pdf,.jpg,.jpeg,.png,.heic">
-    <div class="hint">Drop it here or take a photo: we read the address, price and deposit for you. PDF or photo, up to {{ max_mb }} MB.</div>
+    <input id="f-contract" name="contract" type="file" accept=".pdf,.jpg,.jpeg,.png">
+    <div class="hint">Drop it here or take a photo: we read the address, price and deposit for you. PDF, JPG or PNG, up to {{ max_mb }} MB.</div>
   </fieldset>
   <fieldset class="choice">
     <legend>{{ occupancy_question }}</legend>

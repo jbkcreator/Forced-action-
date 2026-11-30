@@ -16,13 +16,15 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from config.lending_occupancy import UNKNOWN, occupancy_from_answer
+from config.lending_occupancy import OWNER_OCCUPIED, UNKNOWN, occupancy_from_answer
 from config.lending_staged_intake import (
+    APPLICATION_STAGES,
     BUYER_LINK_DAYS,
     CONTRACT_MIN_CONFIDENCE,
     LOAN_TYPE_BY_PURPOSE,
@@ -38,25 +40,26 @@ from config.lending_staged_intake import (
     STAGE1_FIELDS,
     STAGE2_FIELDS_BY_PURPOSE,
     TOKEN_BYTES,
+    TOKEN_PURPOSES,
     Field,
 )
 from config.lending_web import AI_CALL_CONSENT_TEXT, CALL_CONSENT_TEXT, SMS_CONSENT_TEXT
 from src.lending.contracts import LoanType
-from src.lending.partners import Upload, hash_token as _partner_hash
-from src.lending.staged_intake.ports import LeadOutcome, LeadWriter
+from src.lending.partners import Upload, hash_token
+from src.lending.staged_intake.money import parse_money
+from src.lending.staged_intake.ports import ContractReading, LeadOutcome, LeadWriter
 from src.lending.staged_intake.uploads import StoredContract, store_contract
 from src.lending.web_leads import InvalidWebLead, WebLeadInput, build_input
 from src.services.phone_utils import normalize
 
 logger = logging.getLogger(__name__)
 
-RESUME, SESSION, BUYER = "resume", "session", "buyer"
+RESUME, SESSION, BUYER = TOKEN_PURPOSES
+DRAFT, STAGE1, STAGE2, EXCLUDED = APPLICATION_STAGES
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_MONEY = re.compile(r"^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([km])?$", re.IGNORECASE)
-_MULTIPLIER = {"k": 1_000, "m": 1_000_000}
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _STATE_AT_END = re.compile(r",\s*([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*$")
-_MAX_TEXT, _MAX_NOTES, _MAX_MONEY, _MAX_INT = 200, 2000, 100_000_000, 10_000
+_MAX_TEXT, _MAX_NOTES, _MAX_INT = 200, 2000, 10_000
 
 
 class InvalidIntake(ValueError):
@@ -65,10 +68,6 @@ class InvalidIntake(ValueError):
     def __init__(self, errors: list[str]) -> None:
         super().__init__("; ".join(errors))
         self.errors = errors
-
-
-def hash_token(token: str) -> str:
-    return _partner_hash(token)
 
 
 def _new_token() -> str:
@@ -97,12 +96,8 @@ def _parse(spec: Field, raw: Any) -> Any:
     if value is None:
         return None
     if spec.kind == "money":
-        match = _MONEY.match(value)
-        amount = 0
-        if match:
-            digits, fraction, suffix = match.groups()
-            amount = int(float(digits.replace(",", "") + (fraction or "")) * _MULTIPLIER.get((suffix or "").lower(), 1))
-        if not 0 < amount <= _MAX_MONEY:
+        amount = parse_money(value)
+        if amount is None:
             raise ValueError(f"{spec.label}: please enter an amount like $180,000.")
         return amount
     if spec.kind == "int":
@@ -165,6 +160,15 @@ def parse_stage2(purpose: Optional[str], form: Mapping[str, Any], *, require: bo
 
 
 @dataclass(frozen=True)
+class RequestEvidence:
+    """Where a submission came from, stored with the website lead as consent evidence."""
+
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    page_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Consents:
     sms: bool = False
     call: bool = False
@@ -179,8 +183,8 @@ def _state_in(address: Optional[str]) -> Optional[str]:
     return state_code(match.group(1)) if match else None
 
 
-def _web_lead_input(answers: Mapping[str, Any], occupancy: str, consents: Consents, *, ip_address: Optional[str],
-                    user_agent: Optional[str], page_url: Optional[str]) -> WebLeadInput:
+def _web_lead_input(answers: Mapping[str, Any], occupancy: str, consents: Consents,
+                    evidence: RequestEvidence = RequestEvidence()) -> WebLeadInput:
     """The website lead this application is, built by the website form's own validation (``build_input``)."""
     yes = {True: "yes", False: "no"}
     try:
@@ -196,8 +200,8 @@ def _web_lead_input(answers: Mapping[str, Any], occupancy: str, consents: Consen
             "sms_consent": yes[consents.sms], "call_consent": yes[consents.call],
             "ai_call_consent": yes[consents.ai_call], "deal_drop_optin": yes[consents.deal_drop],
             "consent_text": SMS_CONSENT_TEXT, "call_consent_text": CALL_CONSENT_TEXT,
-            "ai_call_consent_text": AI_CALL_CONSENT_TEXT, "page_url": page_url,
-        }, ip_address=ip_address, user_agent=user_agent)
+            "ai_call_consent_text": AI_CALL_CONSENT_TEXT, "page_url": evidence.page_url,
+        }, ip_address=evidence.ip_address, user_agent=evidence.user_agent)
     except InvalidWebLead as exc:
         raise InvalidIntake([str(exc)]) from None
 
@@ -215,10 +219,13 @@ class Application:
     partner_name: Optional[str]
     web_lead_id: Optional[int]
     consents: Consents = field(default_factory=Consents)
+    loan_type: Optional[str] = None
+    will_contact: bool = False
 
 
-_LOAD = text("SELECT a.id, a.stage, a.purpose, a.refi_kind, a.answers, a.partner_id, a.web_lead_id, p.name AS partner "
-             "FROM lending.intake_applications a LEFT JOIN lending.partners p ON p.id = a.partner_id WHERE a.id = :id")
+_LOAD = text("SELECT a.id, a.stage, a.purpose, a.refi_kind, a.loan_type, a.answers, a.partner_id, a.web_lead_id, "
+             "a.will_contact, p.name AS partner FROM lending.intake_applications a "
+             "LEFT JOIN lending.partners p ON p.id = a.partner_id WHERE a.id = :id")
 
 
 def load(db: Session, application_id: int) -> Optional[Application]:
@@ -228,7 +235,7 @@ def load(db: Session, application_id: int) -> Optional[Application]:
     answers = json.loads(row["answers"] or "{}")
     consents = Consents(**{k: bool(v) for k, v in (answers.pop("_consents", None) or {}).items()})
     return Application(int(row["id"]), row["stage"], row["purpose"], row["refi_kind"], answers, row["partner_id"],
-                       row["partner"], row["web_lead_id"], consents)
+                       row["partner"], row["web_lead_id"], consents, row["loan_type"], bool(row["will_contact"]))
 
 
 def _write_answers(db: Session, application_id: int, answers: Mapping[str, Any], consents: Consents, now: datetime,
@@ -242,22 +249,18 @@ def _write_answers(db: Session, application_id: int, answers: Mapping[str, Any],
 def _insert_application(db: Session, *, stage: str, answers: Mapping[str, Any], partner_id: Optional[int],
                         now: datetime) -> int:
     return int(db.execute(
-        text("INSERT INTO lending.intake_applications (stage, purpose, answers, partner_id, is_test, created_at, "
-             "updated_at) VALUES (:stage, :purpose, :answers, :partner, :test, :now, :now) RETURNING id"),
+        text("INSERT INTO lending.intake_applications (stage, purpose, answers, partner_id, will_contact, is_test, "
+             "created_at, updated_at) VALUES (:stage, :purpose, :answers, :partner, :no, :no, :now, :now) RETURNING id"),
         {"stage": stage, "purpose": answers.get("purpose"), "answers": json.dumps(dict(answers)),
-         "partner": partner_id, "test": False, "now": now},
+         "partner": partner_id, "no": False, "now": now},
     ).scalar_one())
 
 
 def queue_lookup(db: Session, application_id: int, kind: str, now: datetime, *, status: str = "pending",
                  result: Optional[dict] = None) -> None:
     """One lookup row per application and kind; an existing one is left as it is."""
-    exists = db.execute(text("SELECT 1 FROM lending.intake_lookups WHERE application_id = :app AND kind = :kind"),
-                        {"app": application_id, "kind": kind}).first()
-    if exists:
-        return
     db.execute(text("INSERT INTO lending.intake_lookups (application_id, kind, status, attempts, result, updated_at) "
-                    "VALUES (:app, :kind, :status, 0, :result, :now)"),
+                    "VALUES (:app, :kind, :status, 0, :result, :now) ON CONFLICT (application_id, kind) DO NOTHING"),
                {"app": application_id, "kind": kind, "status": status,
                 "result": json.dumps(result) if result is not None else None, "now": now})
 
@@ -266,12 +269,16 @@ def _queue_contract(db: Session, application_id: int, stored: Optional[StoredCon
     """The newest contract is the one read: a buyer's upload replaces the wholesaler's."""
     if stored is None:
         return
-    db.execute(text("DELETE FROM lending.intake_lookups WHERE application_id = :app AND kind = :kind "
-                    "AND status <> 'running'"), {"app": application_id, "kind": LOOKUP_CONTRACT})
-    if stored.quarantined:
-        queue_lookup(db, application_id, LOOKUP_CONTRACT, now, status="skipped", result={"reason": "quarantined"})
-    else:
-        queue_lookup(db, application_id, LOOKUP_CONTRACT, now, result={"upload_id": stored.upload_id})
+    status, result = (("skipped", {"reason": "quarantined"}) if stored.quarantined
+                      else ("pending", {"upload_id": stored.upload_id}))
+    replaced = db.execute(text(
+        "UPDATE lending.intake_lookups SET status = :status, result = :result, attempts = 0, next_attempt_at = NULL, "
+        "claimed_at = NULL, last_error = NULL, updated_at = :now "
+        "WHERE application_id = :app AND kind = :kind AND status <> 'running'"),
+        {"status": status, "result": json.dumps(result), "now": now, "app": application_id,
+         "kind": LOOKUP_CONTRACT}).rowcount
+    if not replaced:
+        queue_lookup(db, application_id, LOOKUP_CONTRACT, now, status=status, result=result)
 
 
 # --------------------------------------------------------------------------- tokens
@@ -309,19 +316,26 @@ def issue_resume(db: Session, application_id: int, now: datetime) -> str:
 def application_for_session(db: Session, token: str, now: datetime) -> Optional[Application]:
     """The application a Stage 2 page belongs to, while its session token is live and Stage 2 is not yet in."""
     row = _live_token(db, token, SESSION, now)
-    if row is None or row["stage"] != "stage1":
+    if row is None or row["stage"] != STAGE1:
         return None
     return load(db, int(row["application_id"]))
 
 
 def resume_is_live(db: Session, token: str, now: datetime) -> bool:
     row = _live_token(db, token, RESUME, now)
-    return row is not None and row["stage"] == "stage1"
+    return row is not None and row["stage"] == STAGE1
+
+
+class ResumeStatus(str, Enum):
+    OK = "ok"
+    WRONG = "wrong"
+    LOCKED = "locked"  # this answer used the last try
+    GONE = "gone"  # unknown, expired, locked or finished
 
 
 @dataclass(frozen=True)
 class ResumeCheck:
-    status: str  # ok | wrong | locked (this answer used the last try) | gone
+    status: ResumeStatus
     session_token: Optional[str] = None
     application: Optional[Application] = None
     tries_left: int = 0
@@ -330,24 +344,31 @@ class ResumeCheck:
 def verify_resume(db: Session, token: str, last4: str, now: datetime) -> ResumeCheck:
     """The last four digits of the application's mobile number open it (D10); the third wrong answer locks the link."""
     row = _live_token(db, token, RESUME, now)
-    if row is None or row["stage"] != "stage1":
-        return ResumeCheck("gone")
+    if row is None or row["stage"] != STAGE1:
+        return ResumeCheck(ResumeStatus.GONE)
     application = load(db, int(row["application_id"]))
     phone = (application.answers.get("phone") if application else None) or ""
-    if phone and secrets.compare_digest(re.sub(r"\D", "", last4 or "")[-4:], phone[-4:]) and len(phone) >= 4:
-        return ResumeCheck("ok", issue_session(db, application.id, now), application)
-    tries = int(row["wrong_tries"]) + 1
-    db.execute(text("UPDATE lending.intake_tokens SET wrong_tries = :tries, "
-                    "locked_at = CASE WHEN :tries >= :max THEN :now ELSE locked_at END WHERE id = :id"),
-               {"tries": tries, "max": RESUME_MAX_WRONG_TRIES, "now": now, "id": row["id"]})
+    if len(phone) >= 4 and secrets.compare_digest(re.sub(r"\D", "", last4 or "")[-4:], phone[-4:]):
+        return ResumeCheck(ResumeStatus.OK, issue_session(db, application.id, now), application)
+    # One statement counts the try, so simultaneous wrong guesses cannot share a count.
+    tries = db.execute(text(
+        "UPDATE lending.intake_tokens SET wrong_tries = wrong_tries + 1, "
+        "locked_at = CASE WHEN wrong_tries + 1 >= :max THEN :now ELSE locked_at END "
+        "WHERE id = :id AND locked_at IS NULL RETURNING wrong_tries"),
+        {"max": RESUME_MAX_WRONG_TRIES, "now": now, "id": row["id"]}).scalar()
+    if tries is None:
+        return ResumeCheck(ResumeStatus.GONE)
     if tries >= RESUME_MAX_WRONG_TRIES:
         logger.warning("[staged-intake] resume link of application %s locked after %d wrong tries",
                        row["application_id"], tries)
-        return ResumeCheck("locked")
-    return ResumeCheck("wrong", tries_left=RESUME_MAX_WRONG_TRIES - tries)
+        return ResumeCheck(ResumeStatus.LOCKED)
+    return ResumeCheck(ResumeStatus.WRONG, tries_left=RESUME_MAX_WRONG_TRIES - int(tries))
 
 
 # --------------------------------------------------------------------------- wholesaler buyer link (D5)
+
+_CONTRACT_PRICE = Field("purchase_price", "Contract price", "money")
+
 
 def create_buyer_link(db: Session, partner_id: int, form: Mapping[str, Any], contract: Optional[Upload], *,
                       upload_dir: str, now: datetime) -> tuple[str, Optional[StoredContract]]:
@@ -356,12 +377,12 @@ def create_buyer_link(db: Session, partner_id: int, form: Mapping[str, Any], con
     errors = [] if address else ["Please add the property address."]
     price = None
     try:
-        price = _parse(Field("purchase_price", "Contract price", "money"), form.get("purchase_price"))
+        price = _parse(_CONTRACT_PRICE, form.get("purchase_price"))
     except ValueError as exc:
         errors.append(str(exc))
     if errors:
         raise InvalidIntake(errors)
-    application_id = _insert_application(db, stage="draft", partner_id=partner_id, now=now,
+    application_id = _insert_application(db, stage=DRAFT, partner_id=partner_id, now=now,
                                          answers={"property_address": address, "purchase_price": price})
     stored = store_contract(db, application_id, contract, upload_dir=upload_dir, now=now) if contract else None
     _queue_contract(db, application_id, stored, now)
@@ -372,7 +393,7 @@ def create_buyer_link(db: Session, partner_id: int, form: Mapping[str, Any], con
 
 def buyer_draft(db: Session, token: str, now: datetime) -> Optional[Application]:
     row = _live_token(db, token, BUYER, now)
-    if row is None or row["stage"] != "draft":
+    if row is None or row["stage"] != DRAFT:
         return None
     return load(db, int(row["application_id"]))
 
@@ -398,30 +419,50 @@ class LinkGone(LookupError):
 class Stage1Result:
     application_id: int
     lead: LeadOutcome
-    session_token: str
+    session_token: Optional[str]  # None when the application stopped at Stage 1 (owner-occupied)
     contract: Optional[StoredContract]
+
+    @property
+    def excluded(self) -> bool:
+        return self.session_token is None
+
+
+def _open_application_for_lead(db: Session, lead_id: int) -> Optional[Application]:
+    """The newest unfinished application of a lead: a repeat Stage 1 (back button, double submit) continues it."""
+    found = db.execute(text("SELECT id FROM lending.intake_applications WHERE web_lead_id = :lead AND stage = :stage "
+                            "ORDER BY id DESC LIMIT 1"), {"lead": lead_id, "stage": STAGE1}).scalar()
+    return load(db, int(found)) if found is not None else None
 
 
 def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, consents: Consents, *,
                   writer: LeadWriter, contract: Optional[Upload], buyer_token: Optional[str], upload_dir: str,
-                  ip_address: Optional[str], user_agent: Optional[str], page_url: Optional[str],
-                  now: datetime) -> Stage1Result:
+                  evidence: RequestEvidence, now: datetime) -> Stage1Result:
     """Create the lead through the website-lead path, store the application and queue its lookups. Raises
-    ``InvalidIntake`` (nothing written) or ``LinkGone`` (a buyer link already used)."""
-    data = _web_lead_input(answers, occupancy, consents, ip_address=ip_address, user_agent=user_agent,
-                           page_url=page_url)
-    merged: dict[str, Any] = dict(answers)
+    ``InvalidIntake`` (nothing written) or ``LinkGone`` (a buyer link already used).
+
+    An owner-occupied answer (business-purpose loans only, 1.1.2) saves the lead as excluded, as the website does, and
+    stops the application there: no Stage 2, no contract stored, no lookups."""
+    data = _web_lead_input(answers, occupancy, consents, evidence)
+    draft: Optional[Application] = None
     if buyer_token:
         draft = _claim_buyer_draft(db, buyer_token, now)
         if draft is None:
             raise LinkGone()
-        application_id = draft.id
-        merged = {**draft.answers, **{k: v for k, v in answers.items() if v is not None}}
-    else:
-        application_id = _insert_application(db, stage="draft", answers=merged, partner_id=None, now=now)
     lead = writer.create(db, data, now)
-    _write_answers(db, application_id, merged, consents, now, stage="stage1", purpose=merged.get("purpose"),
-                   web_lead_id=lead.lead_id, stage1_at=now)
+    if draft is None and not lead.created:
+        draft = _open_application_for_lead(db, lead.lead_id)
+    base = draft.answers if draft is not None else {}
+    merged = {**base, **{k: v for k, v in answers.items() if v is not None or k not in base}}
+    application_id = draft.id if draft is not None else _insert_application(
+        db, stage=DRAFT, answers=merged, partner_id=None, now=now)
+    excluded = occupancy == OWNER_OCCUPIED
+    _write_answers(db, application_id, merged, consents, now, stage=EXCLUDED if excluded else STAGE1,
+                   purpose=merged.get("purpose"), web_lead_id=lead.lead_id, will_contact=lead.will_contact,
+                   stage1_at=now)
+    if excluded:
+        logger.info("[staged-intake] stage 1 in: application %s lead %s owner-occupied, stopped", application_id,
+                    lead.lead_id)
+        return Stage1Result(application_id, lead, None, None)
     stored = store_contract(db, application_id, contract, upload_dir=upload_dir, now=now) if contract else None
     _queue_contract(db, application_id, stored, now)
     if merged.get("llc_name"):
@@ -429,8 +470,8 @@ def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, conse
     if merged.get("property_address"):
         queue_lookup(db, application_id, LOOKUP_PARCEL, now)
     session = issue_session(db, application_id, now)
-    logger.info("[staged-intake] stage 1 in: application %s lead %s created=%s referred=%s", application_id,
-                lead.lead_id, lead.created, bool(buyer_token))
+    logger.info("[staged-intake] stage 1 in: application %s lead %s created=%s referred=%s continued=%s",
+                application_id, lead.lead_id, lead.created, bool(buyer_token), draft is not None and not buyer_token)
     return Stage1Result(application_id, lead, session, stored)
 
 
@@ -454,14 +495,12 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     answers = {**application.answers, **stage2}
     columns: dict[str, Any] = {"refi_kind": answers.get("refi_kind")}
     if submit:
-        columns.update(stage="stage2", stage2_at=now)
         loan_type = loan_type_of(application.purpose, answers.get("refi_kind"))
-        answers["loan_type"] = loan_type.value if loan_type else None
+        columns.update(stage=STAGE2, stage2_at=now, loan_type=loan_type.value if loan_type else None)
     _write_answers(db, application.id, answers, application.consents, now, **columns)
     deliver = False
     if submit and application.web_lead_id is not None:
-        data = _web_lead_input(answers, "unknown", application.consents, ip_address=None, user_agent=None,
-                               page_url=None)
+        data = _web_lead_input(answers, UNKNOWN, application.consents)
         deliver = writer.merge(db, application.web_lead_id, data)
         logger.info("[staged-intake] stage 2 in: application %s details_added=%s", application.id, deliver)
     updated = load(db, application.id)
@@ -470,19 +509,39 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     return Stage2Result(updated, deliver)
 
 
+def _contract_reading(db: Session, application_id: int) -> Optional[ContractReading]:
+    raw = db.execute(text("SELECT result FROM lending.intake_lookups WHERE application_id = :app AND kind = :kind "
+                          "AND status = 'ready'"), {"app": application_id, "kind": LOOKUP_CONTRACT}).scalar()
+    return ContractReading.from_json(json.loads(raw)) if raw else None
+
+
+def _confident(reading: ContractReading, key: str) -> Any:
+    item = reading.fields.get(key)
+    return item.value if item is not None and item.confidence >= CONTRACT_MIN_CONFIDENCE else None
+
+
 def suggestions(db: Session, application: Application) -> dict[str, Any]:
     """Contract readings shown pre-filled where the borrower has not answered (D9). Never saved by themselves."""
-    raw = db.execute(text("SELECT result FROM lending.intake_lookups WHERE application_id = :app AND kind = :kind "
-                          "AND status = 'ready'"), {"app": application.id, "kind": LOOKUP_CONTRACT}).scalar()
-    if not raw:
+    reading = _contract_reading(db, application.id)
+    if reading is None:
         return {}
-    from src.lending.staged_intake.ports import ContractReading
-
     keys = {spec.key for spec in stage2_fields(application.purpose)}
-    reading = ContractReading.from_json(json.loads(raw))
-    return {key: item.value for key, item in reading.fields.items()
-            if key in keys and item.value is not None and item.confidence >= CONTRACT_MIN_CONFIDENCE
-            and application.answers.get(key) is None}
+    return {key: value for key in keys
+            if (value := _confident(reading, key)) is not None and application.answers.get(key) is None}
+
+
+def _address_key(address: str) -> str:
+    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", address.upper()).split())
+
+
+def contract_address_note(db: Session, application: Application) -> Optional[str]:
+    """The address the contract shows, when it differs from the one the borrower typed (Stage 1), for them to check."""
+    reading = _contract_reading(db, application.id)
+    found = _confident(reading, "property_address") if reading is not None else None
+    typed = application.answers.get("property_address") or ""
+    if not found or _address_key(str(found)) == _address_key(typed):
+        return None
+    return str(found)
 
 
 def lookup_results(db: Session, application_id: int) -> dict[str, dict[str, Any]]:
