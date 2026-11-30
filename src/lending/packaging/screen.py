@@ -66,7 +66,7 @@ _UPSERT = text("""
     RETURNING id
 """)
 _RETIRE = text("""
-    UPDATE lending.lender_packages SET status = 'dismissed', screen_fingerprint = NULL, updated_at = now()
+    UPDATE lending.lender_packages SET status = 'dismissed', screen_fingerprint = NULL, card_refresh_pending = true, updated_at = now()
      WHERE source_type = :st AND source_id = :sid AND lender_key = ANY(:keys) AND status NOT IN ('submitted', 'dismissed')
     RETURNING id, lender_key
 """)

@@ -2337,6 +2337,7 @@ class LendingLenderPackage(LendingBase):
     deal_facts_path: Mapped[Optional[str]] = mapped_column(String(300))
     card_channel: Mapped[Optional[str]] = mapped_column(String(40))
     card_ts: Mapped[Optional[str]] = mapped_column(String(40))
+    card_refresh_pending: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
 

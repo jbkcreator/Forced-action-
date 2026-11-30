@@ -168,11 +168,11 @@ def post_card(db: Session, client: Any, channel: str, result: CompileResult) -> 
     return ts
 
 
-def refresh_card(client: Any, db: Session, package_id: int, note: str, today: date) -> None:
+def refresh_card(client: Any, db: Session, package_id: int, note: str, today: date) -> bool:
     row = db.execute(text("SELECT card_channel, card_ts, status FROM lending.lender_packages WHERE id = :id"),
                      {"id": package_id}).mappings().first()
     if not row or not row["card_channel"] or not row["card_ts"]:
-        return
+        return False
     result = compile_package(db, package_id, today=today, renderer=None)
     if result is None:  # closed: keep the card's content, drop its buttons
         blocks = [_section(f"Package PKG-{package_id} is {row['status']}."), _section(note)]
@@ -182,6 +182,8 @@ def refresh_card(client: Any, db: Session, package_id: int, note: str, today: da
         client.chat_update(channel=row["card_channel"], ts=row["card_ts"], blocks=blocks, text=note)
     except Exception as exc:  # class only
         logger.error("[packaging] card update failed for package %s (%s)", package_id, type(exc).__name__)
+        return False
+    return True
 
 
 def _tell(client: Any, channel: str, user: str, message: str) -> None:

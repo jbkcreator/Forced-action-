@@ -17,6 +17,8 @@ STATEMENTS = [
                               "unassigned": screen.UNASSIGNED_STATUSES}),
     (screen._RETIRE, {"st": "loan_file", "sid": -1, "keys": ["corevest"]}),
     (secondary_screen_job._UNDELIVERED, {}),
+    (secondary_screen_job._PENDING_REFRESH, {}),
+    (secondary_screen_job._CLEAR_REFRESH, {"id": -1}),
     (actions._LOCK, {"id": -1}),
     (actions._UPLOAD_OWNER[DOC_CHASE_UPLOADS], {"id": -1}),
     (actions._UPLOAD_OWNER[PARTNER_FILE_UPLOADS], {"id": -1}),

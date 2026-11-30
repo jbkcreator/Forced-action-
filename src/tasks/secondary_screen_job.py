@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 # missing ts, so both count.
 _UNDELIVERED = text("SELECT id FROM lending.lender_packages "
                     "WHERE status NOT IN ('submitted', 'dismissed') AND COALESCE(card_ts, '') = '' ORDER BY id")
+_PENDING_REFRESH = text("""
+    SELECT id FROM lending.lender_packages
+     WHERE card_refresh_pending = true AND COALESCE(card_ts, '') <> ''
+       AND COALESCE(card_channel, '') <> ''
+     ORDER BY id
+""")
+_CLEAR_REFRESH = text("UPDATE lending.lender_packages SET card_refresh_pending = false WHERE id = :id")
 RETIRED_NOTE = ":wastebasket: Retired by the morning screen: this lender no longer fits the file."
 
 
@@ -52,8 +59,12 @@ def run(*, dry_run: bool = False) -> int:
             screened = screen_file(db, ref, matrix=matrix, rules_version=version)
             db.commit()
             changed += screened.changed
-            for package_id in screened.retired if can_post else ():
-                refresh_card(client, db, package_id, RETIRED_NOTE, today)
+        if can_post:
+            pending = db.execute(_PENDING_REFRESH).all()
+            for (package_id,) in pending:
+                if refresh_card(client, db, package_id, RETIRED_NOTE, today):
+                    db.execute(_CLEAR_REFRESH, {"id": package_id})
+                    db.commit()
         seen = set(changed)
         retry = [i for i in db.execute(_UNDELIVERED).scalars() if i not in seen] if can_post else []
         if retry:

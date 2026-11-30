@@ -24,7 +24,8 @@ TABLES = (LendingLenderPackage, LendingLoanFileGuarantor)
 # Columns this script adds to tables other migrations create, with their DDL types.
 ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "lender_packages": {"overrides": "jsonb NOT NULL DEFAULT '{}'::jsonb", "deal_facts_path": "varchar(300)",
-                        "card_channel": "varchar(40)", "card_ts": "varchar(40)"},
+                        "card_channel": "varchar(40)", "card_ts": "varchar(40)",
+                        "card_refresh_pending": "boolean NOT NULL DEFAULT false"},
     "doc_chase_uploads": {"quarantine_status": "varchar(20)", "quarantine_reason": "varchar(300)",
                           "superseded_by": "varchar(60)"},
     "partner_file_uploads": {"quarantine_status": "varchar(20)", "quarantine_reason": "varchar(300)",
