@@ -294,12 +294,14 @@ EARLY_STAGES = [stage.value for stage in LOAN_STAGE_ORDER if stage not in (LoanS
 # One item per transaction: its row lock is held until that item commits, so an overlapping sweep can never take an
 # item this one is still working on (a batch claimed at once would lose the other rows' locks at the first commit).
 # A stop request whose opt-out could not be recorded (intent 'stop') is retried every sweep, past the attempt limit,
-# until it is suppressed: it never becomes 'failed'.
+# until it is suppressed: it never becomes 'failed'. Pending stops have their own budget (``:pending``), so stuck
+# opt-outs can never use up a sweep and leave new messages waiting.
 _CLAIM = text("""
     SELECT id, dedup_key, source, channel, ghl_contact_id, phone, email, first_name, subject, body, occurred_at,
            received_at, answered_by, ai_handoff, attempts, intent, triage_posted_at
       FROM lending.inbox_events
      WHERE status = 'new' AND (attempts < :max_attempts OR intent = 'stop')
+       AND (COALESCE(intent, '') = 'stop') = :pending
        AND (channel <> 'ghl_sms' OR ai_handoff OR received_at < now() - make_interval(secs => :grace))
        AND id <> ALL(:seen)
      ORDER BY received_at
@@ -467,29 +469,34 @@ class UnifiedTriageProcessor:
         result = SweepResult()
         seen: list[int] = []
         with self._session_factory() as db:
-            for _ in range(limit):
-                claimed = db.execute(_CLAIM, {"max_attempts": MAX_ATTEMPTS, "grace": AI_GRACE_SECONDS,
-                                              "seen": list(seen)}).mappings().first()
-                if claimed is None:
-                    break
-                row = dict(claimed)
-                seen.append(row["id"])  # an item left 'new' (a retry) waits for the next sweep, not this one
-                try:
-                    context = self._context(db, [row])[row["id"]]
-                except Exception as exc:  # class only. A broken lookup must never leave a message waiting unseen:
-                    db.rollback()  # the row counts an attempt, and at the last one is posted as unclassified
-                    logger.error("[unified-inbox] context lookup failed (%s)", type(exc).__name__)
-                    self._fail(db, row, f"context lookup failed ({type(exc).__name__})", result)
-                    db.commit()
-                    continue
-                try:
-                    self._handle(db, row, context, result)
-                except Exception as exc:  # class only: SQL errors embed bound parameters
-                    db.rollback()
-                    logger.error("[unified-inbox] item %s not processed (%s)", row["id"], type(exc).__name__)
-                    self._fail(db, row, f"not processed ({type(exc).__name__})", result)
-                db.commit()  # ends this item's transaction and releases its lock
+            # new messages first, each with its own budget; then pending stop requests, with theirs
+            for pending in (False, True):
+                self._run_queue(db, pending=pending, limit=limit, seen=seen, result=result)
         return result
+
+    def _run_queue(self, db, *, pending: bool, limit: int, seen: list[int], result: SweepResult) -> None:
+        for _ in range(limit):
+            claimed = db.execute(_CLAIM, {"max_attempts": MAX_ATTEMPTS, "grace": AI_GRACE_SECONDS,
+                                          "pending": pending, "seen": list(seen)}).mappings().first()
+            if claimed is None:
+                break
+            row = dict(claimed)
+            seen.append(row["id"])  # an item left 'new' (a retry) waits for the next sweep, not this one
+            try:
+                context = self._context(db, [row])[row["id"]]
+            except Exception as exc:  # class only. A broken lookup must never leave a message waiting unseen:
+                db.rollback()  # the row counts an attempt, and at the last one is posted as unclassified
+                logger.error("[unified-inbox] context lookup failed (%s)", type(exc).__name__)
+                self._fail(db, row, f"context lookup failed ({type(exc).__name__})", result)
+                db.commit()
+                continue
+            try:
+                self._handle(db, row, context, result)
+            except Exception as exc:  # class only: SQL errors embed bound parameters
+                db.rollback()
+                logger.error("[unified-inbox] item %s not processed (%s)", row["id"], type(exc).__name__)
+                self._fail(db, row, f"not processed ({type(exc).__name__})", result)
+            db.commit()  # ends this item's transaction and releases its lock
 
     # -- one item -------------------------------------------------------------
 
@@ -525,6 +532,8 @@ class UnifiedTriageProcessor:
         return Triage("question", "Called NDL and nobody picked up.")
 
     def _fail(self, db, row: Mapping[str, Any], error: str, result: SweepResult, *, post_unclassified: bool = True) -> None:
+        if row.get("intent") == STOP_INTENT:  # a pending stop request is retried until suppressed, never failed
+            return self._stop_not_recorded(db, row, error, result)
         result.failed += 1
         db.execute(_FAILED, {"id": row["id"], "error": error[:200], "max_attempts": MAX_ATTEMPTS})
         logger.error("[unified-inbox] item %s not processed (attempt %d): %s", row["id"], row["attempts"] + 1, error)
@@ -544,22 +553,24 @@ class UnifiedTriageProcessor:
                 event_id = propagate_opt_out(db, source_ref=f"inbox:{row['dedup_key']}", actor="unified_inbox",
                                              **opt_out)
         except Exception as exc:  # class only: SQL errors embed the address
-            # never 'failed': it stays pending as a stop and is retried every sweep until the opt-out is recorded
-            result.failed += 1
-            attempts = row["attempts"] + 1
-            db.execute(_STOP_PENDING, {"id": row["id"], "error": f"opt-out not recorded ({type(exc).__name__})"})
-            logger.error("[unified-inbox] item %s stop request not recorded (attempt %d): %s", row["id"], attempts,
-                         type(exc).__name__)
-            if attempts >= MAX_ATTEMPTS and row.get("triage_posted_at") is None:
-                posted = self._post_triage(
-                    f":rotating_light: Unified inbox: a stop request ({CHANNEL_LABELS[row['channel']]}, inbox event "
-                    f"{row['id']}) could not be recorded after {attempts} attempts ({type(exc).__name__}). It is NOT "
-                    "suppressed yet: it is retried every minute; record it by hand in GHL if this keeps failing.")
-                if posted:  # refused by Slack: posted again on the next sweep's attempt
-                    db.execute(_STOP_ALERTED, {"id": row["id"]})
-            return
+            return self._stop_not_recorded(db, row, f"opt-out not recorded ({type(exc).__name__})", result)
         self._finish(db, row, ctx, triage, _Plan(
             None, f"Asked to stop: opted out everywhere (opt-out event {event_id}). No answer drafted."), None, result)
+
+    def _stop_not_recorded(self, db, row: Mapping[str, Any], error: str, result: SweepResult) -> None:
+        """Never 'failed': the stop stays pending (intent 'stop') and is retried every sweep until the opt-out is
+        recorded; after MAX_ATTEMPTS ops are told, and told again until Slack takes the alert."""
+        result.failed += 1
+        attempts = row["attempts"] + 1
+        db.execute(_STOP_PENDING, {"id": row["id"], "error": error[:200]})
+        logger.error("[unified-inbox] item %s stop request not recorded (attempt %d): %s", row["id"], attempts, error)
+        if attempts >= MAX_ATTEMPTS and row.get("triage_posted_at") is None:
+            posted = self._post_triage(
+                f":rotating_light: Unified inbox: a stop request ({CHANNEL_LABELS[row['channel']]}, inbox event "
+                f"{row['id']}) could not be recorded after {attempts} attempts ({error}). It is NOT suppressed yet: "
+                "it is retried every minute; record it by hand in GHL if this keeps failing.")
+            if posted:  # refused by Slack: posted again on the next sweep's attempt
+                db.execute(_STOP_ALERTED, {"id": row["id"]})
 
     # -- the card ---------------------------------------------------------------
 

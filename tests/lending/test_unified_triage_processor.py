@@ -62,8 +62,9 @@ class FakeSession:
         sql = str(stmt)
         self.executed.append((sql, params or {}))
         if "FOR UPDATE SKIP LOCKED" in sql:  # one item per claim, never one this run already took
-            seen = set((params or {}).get("seen", ()))
-            return _Result([r for r in self.rows if r["id"] not in seen][:1])
+            seen, pending = set((params or {}).get("seen", ())), (params or {}).get("pending", False)
+            return _Result([r for r in self.rows if r["id"] not in seen
+                            and (r.get("intent") == "stop") == pending][:1])
         if "INSERT INTO lending.cora_inbox" in sql:
             return _Result(scalar=1)
         return _Result()
@@ -525,5 +526,38 @@ def test_each_item_is_claimed_in_its_own_transaction():
     proc.run()
     claims = [p for sql, p in session.executed if "FOR UPDATE SKIP LOCKED" in sql]
     assert "LIMIT 1" in str(unified_triage._CLAIM) and "LIMIT :limit" not in str(unified_triage._CLAIM)
-    assert [c["seen"] for c in claims] == [[], [1], [1, 2]]  # two items, then nothing left
+    assert [(c["pending"], c["seen"]) for c in claims] == [(False, []), (False, [1]), (False, [1, 2]),
+                                                           (True, [1, 2])]  # then no pending stop
     assert session.commits == 2  # one commit per item, each before the next claim
+
+
+def test_a_failed_context_lookup_keeps_a_pending_stop_pending(monkeypatch):
+    """Re-review (PR #488): a context lookup failure on a pending stop past the limit must not mark it failed."""
+    def broken(db, claimed):
+        raise RuntimeError("lookup down")
+
+    proc, session, calls = build([row(attempts=MAX_ATTEMPTS + 2, intent="stop", triage_posted_at=NOW)],
+                                 FakeModel(), context=broken)
+    result = proc.run()
+    assert result.failed == 1 and session.params("intent = 'stop' WHERE id")
+    assert not session.params("THEN 'failed'") and calls.triage == []  # already alerted: no repeat
+
+
+def test_an_unexpected_error_on_a_pending_stop_keeps_it_pending(monkeypatch):
+    def broken(*args, **kw):
+        raise KeyError("odd")
+
+    monkeypatch.setattr(unified_triage, "stop_opt_out", broken)
+    proc, session, _ = build([row(attempts=MAX_ATTEMPTS, intent="stop", triage_posted_at=NOW)], FakeModel())
+    proc.run()
+    assert session.params("intent = 'stop' WHERE id") and not session.params("THEN 'failed'")
+
+
+def test_stuck_stop_requests_never_use_up_the_sweep_for_new_messages(monkeypatch):
+    """Re-review (PR #488): ten pending stops that keep failing still leave room for a new message."""
+    monkeypatch.setattr(unified_triage, "propagate_opt_out", _boom)
+    stuck = [row(id=100 + i, attempts=MAX_ATTEMPTS + 1, intent="stop", triage_posted_at=NOW) for i in range(10)]
+    proc, session, calls = build(stuck + [row(id=1)], FakeModel(DEAD))
+    result = proc.run(limit=10)
+    assert result.triaged == 1 and any("*Dead*" in line for line in calls.triage)
+    assert len(session.params("intent = 'stop' WHERE id")) == 10  # every stuck stop was still retried
