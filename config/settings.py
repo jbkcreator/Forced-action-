@@ -969,6 +969,12 @@ class AppSettings(BaseSettings):
 	# P2.4 closing blocker card (7 AM, LENDING_CORA_CHANNEL) and document chase (src/lending/closing/); both off by default.
 	lending_closing_blockers_enabled: bool = Field(default=False, env="LENDING_CLOSING_BLOCKERS_ENABLED")
 	lending_doc_chase_enabled: bool = Field(default=False, env="LENDING_DOC_CHASE_ENABLED")
+	# Morning screening of declined / unassigned files for secondary lender packages. The packet validator's
+	# upload-time scan does not depend on this flag.
+	lending_secondary_screen_enabled: bool = Field(default=False, env="LENDING_SECONDARY_SCREEN_ENABLED")
+	# Days after which a pricing sheet / bank statement is too old for a lender package.
+	lending_pricing_sheet_max_age_days: int = Field(default=30, env="LENDING_PRICING_SHEET_MAX_AGE_DAYS")
+	lending_bank_statement_max_age_days: int = Field(default=60, env="LENDING_BANK_STATEMENT_MAX_AGE_DAYS")
 	# Chase texts carry the upload link. Off until the 10DLC campaign declares embedded links (the same condition as
 	# LENDING_TEXT_BACK_BOOKING_LINK_ENABLED); off = the request and reminders go by email, or to Cora's inbox as
 	# "call them" when there is no email.
@@ -1003,6 +1009,9 @@ class AppSettings(BaseSettings):
 	# T-11 LendingFlow intake. Off by default; the receiver is closed (503) until the flag is on AND the secret is set.
 	lending_lendingflow_enabled: bool = Field(default=False, env="LENDING_LENDINGFLOW_ENABLED")
 	lending_lendingflow_webhook_secret: Optional[SecretStr] = Field(default=None, env="LENDING_LENDINGFLOW_WEBHOOK_SECRET")
+	# R1 0.5 D6: optional HMAC-SHA256 (hex) of the raw LendingFlow body in this header; checked only while the key is set
+	lending_lendingflow_hmac_secret: Optional[SecretStr] = Field(default=None, env="LENDING_LENDINGFLOW_HMAC_SECRET")
+	lending_lendingflow_hmac_header: str = Field(default="X-LendingFlow-Signature", env="LENDING_LENDINGFLOW_HMAC_HEADER")
 	# Pipeline stage (in LENDING_GHL_PIPELINE_ID) for new LendingFlow leads; unset = contact only.
 	lending_ghl_stage_lendingflow_new: Optional[str] = Field(default=None, env="LENDING_GHL_STAGE_LENDINGFLOW_NEW")
 	# LendingFlow -> BatchDialer campaign "LendingFlow" (src/lending/lendingflow_dialer.py). Off: nothing is loaded; leads
@@ -1033,6 +1042,16 @@ class AppSettings(BaseSettings):
 	lending_after_hours_calendar_id: Optional[str] = Field(default=None, env="LENDING_AFTER_HOURS_CALENDAR_ID")
 	# Carrier (10DLC) approval for lending texts Cora sends after Approve; until true an approved text waits (then blocks at expiry)
 	lending_sms_carrier_approved: bool = Field(default=False, env="LENDING_SMS_CARRIER_APPROVED")
+	# R1 0.11 SMS line-type gate: a lending phone with no stored line type is looked up with Telnyx (TELNYX_API_KEY),
+	# at most this many lookups per ET day; off, or over the cap, the number is not texted.
+	line_type_telnyx_fallback_enabled: bool = Field(default=True, env="LINE_TYPE_TELNYX_FALLBACK_ENABLED")
+	line_type_max_lookups_per_day: int = Field(default=200, env="LINE_TYPE_MAX_LOOKUPS_PER_DAY")
+	# R1 0.4: per-minute send caps per channel (10DLC throughput for SMS), shared by every sender on that channel; approval cards keep 10 slots free for live replies
+	lending_sms_per_minute: int = Field(default=60, ge=1, env="LENDING_SMS_PER_MINUTE")
+	lending_email_per_minute: int = Field(default=30, ge=1, env="LENDING_EMAIL_PER_MINUTE")
+	lending_instantly_per_minute: int = Field(default=30, ge=1, env="LENDING_INSTANTLY_PER_MINUTE")
+	# R1 0.6: pause automated outbound while an opt-out feed is past its freshness limit (config/lending_fallbacks.py). Off: the watch only posts "would have paused"
+	lending_failclosed_pause_enabled: bool = Field(default=False, env="LENDING_FAILCLOSED_PAUSE_ENABLED")
 	lending_ghl_cf_intro_name: Optional[str] = Field(default=None, env="LENDING_GHL_CF_INTRO_NAME")
 	# GHL contact custom field "lead_id": every LendingFlow push writes our lendingflow_leads.lead_uuid; unset = not written
 	lending_ghl_cf_lead_id: Optional[str] = Field(default=None, env="LENDING_GHL_CF_LEAD_ID")
@@ -1061,6 +1080,28 @@ class AppSettings(BaseSettings):
 	lending_ghl_app_url: str = Field(default="https://app.gohighlevel.com", env="LENDING_GHL_APP_URL")  # GHL web app base for contact links (white-label domain if any)
 	lending_lead_arrival_alert_enabled: bool = Field(default=False, env="LENDING_LEAD_ARRIVAL_ALERT_ENABLED")  # T-05: @-mention Josh in LENDING_OPS_CHANNEL when a LendingFlow lead arrives
 	lending_alarm_sms_to: Optional[str] = Field(default=None, env="LENDING_ALARM_SMS_TO")  # Josh's mobile; normalized before use
+	# External watchdog (src/lending/watchdog/daemon.py, systemd ndl-watchdog; docs/lending/watchdog.md)
+	lending_watchdog_enabled: bool = Field(default=False, env="LENDING_WATCHDOG_ENABLED")
+	lending_watchdog_backup_sms_to: Optional[str] = Field(default=None, env="LENDING_WATCHDOG_BACKUP_SMS_TO")  # second recipient; normalized before use
+	lending_watchdog_telnyx_from_number: Optional[str] = Field(default=None, env="LENDING_WATCHDOG_TELNYX_FROM_NUMBER")  # the alerts-only number; unset = no Telnyx fallback
+	lending_watchdog_telnyx_messaging_profile_id: Optional[str] = Field(default=None, env="LENDING_WATCHDOG_TELNYX_MESSAGING_PROFILE_ID")  # falls back to TELNYX_MESSAGING_PROFILE_ID
+	lending_watchdog_public_base_url: str = Field(default="", env="LENDING_WATCHDOG_PUBLIC_BASE_URL")  # https://<lending domain>; unset = door checks off
+	lending_watchdog_poll_seconds: int = Field(default=120, env="LENDING_WATCHDOG_POLL_SECONDS")
+	lending_watchdog_fail_polls: int = Field(default=2, env="LENDING_WATCHDOG_FAIL_POLLS")
+	lending_watchdog_repeat_minutes: int = Field(default=120, env="LENDING_WATCHDOG_REPEAT_MINUTES")
+	lending_watchdog_ghl_window_minutes: int = Field(default=240, env="LENDING_WATCHDOG_GHL_WINDOW_MINUTES")
+	lending_watchdog_ghl_min_calls: int = Field(default=5, env="LENDING_WATCHDOG_GHL_MIN_CALLS")  # 0 = GHL cross-check off
+	lending_watchdog_card_age_minutes: int = Field(default=120, env="LENDING_WATCHDOG_CARD_AGE_MINUTES")
+	lending_watchdog_reply_backlog: int = Field(default=3, env="LENDING_WATCHDOG_REPLY_BACKLOG")
+	lending_watchdog_open_failures: int = Field(default=5, env="LENDING_WATCHDOG_OPEN_FAILURES")
+	lending_watchdog_units: str = Field(
+		default="lending-api,fa-lending-cora,fa-lending-cdr-poller,fa-lending-uncalled-alarm-worker,"
+		"fa-lending-reminder-worker,fa-lending-transcript-worker,fa-lending-opt-out-poller,fa-lending-dialer-sweep",
+		env="LENDING_WATCHDOG_UNITS")  # comma-separated systemd units; empty = unit check off
+	lending_watchdog_doors: str = Field(
+		default="ghl-stage,ghl-disposition,lendingflow,instantly,website", env="LENDING_WATCHDOG_DOORS")  # comma-separated door names (config/lending_watchdog.py); remove a connector that is off on purpose
+	lending_watchdog_health_url: str = Field(default="http://127.0.0.1:8010/health", env="LENDING_WATCHDOG_HEALTH_URL")
+	lending_watchdog_state_path: str = Field(default="/var/lib/ndl-watchdog/state.json", env="LENDING_WATCHDOG_STATE_PATH")
 	# Uncalled-lead alarm working hours, Eastern, HH:MM 24h, Mon-Fri. No alarm or retry outside them; those leads go
 	# on the 08:55 "call these first" list. Start inclusive, end exclusive.
 	lending_alarm_hours_start: str = Field(default="09:00", env="LENDING_ALARM_HOURS_START")
@@ -1091,6 +1132,13 @@ class AppSettings(BaseSettings):
 	lending_ghl_call_gate_enabled: bool = Field(default=False, env="LENDING_GHL_CALL_GATE_ENABLED")
 	# BatchDialer load -> GHL contact sync (src/lending/ghl_load_sync.py): every active dialer load pushed to GHL as a cold contact
 	lending_ghl_load_sync_enabled: bool = Field(default=False, env="LENDING_GHL_LOAD_SYNC_ENABLED")
+	# R1 0.5 durable inbound (src/lending/inbound/journal.py): webhooks save the raw body to lending.inbound_events first,
+	# then process it; a failure goes to webhook_failures and the endpoint still answers 200. Off = endpoints as before
+	lending_inbound_journal_enabled: bool = Field(default=False, env="LENDING_INBOUND_JOURNAL_ENABLED")
+	# R1 0.5 nightly reconcile (src/tasks/lending_reconciliation.py, acts at 2:xx ET): GHL stages of the NDL pipeline(s) updated in the
+	# last 24 h that our current stage lacks are fed through the ghl_stage journal handler. Pipeline ids comma-separated; unset = GHL slot fails
+	lending_reconcile_enabled: bool = Field(default=False, env="LENDING_RECONCILE_ENABLED")
+	lending_reconcile_ghl_pipeline_ids: str = Field(default="", env="LENDING_RECONCILE_GHL_PIPELINE_IDS")
 	# Morning BatchDialer load of the PropertyRadar pool the bridge stages (src/tasks/lending_pr_dialer_autoload.py,
 	# 09:xx and 12:xx ET): only phones not already loaded. The cap is Tracerfy do-not-call credits per ET day (a phone with a
 	# fresh check costs nothing); 0 = only phones already checked are loaded

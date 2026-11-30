@@ -81,6 +81,8 @@ class LendingContact(LendingBase):
     email: Mapped[Optional[str]] = mapped_column(String(255))
     last_dnc_scrub: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     line_type: Mapped[Optional[str]] = mapped_column(String(20))  # Tracerfy phone_type (mobile/landline)
+    line_type_source: Mapped[Optional[str]] = mapped_column(String(20))  # telnyx when the 0.11 fallback looked it up
+    line_type_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # when telnyx looked it up
     do_not_contact: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     nurture: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))  # phone blocked by DNC; email nurture only
     pinned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # after-hours voicemail: call first next morning
@@ -640,6 +642,7 @@ class LendingPendingAction(LendingBase):
     decided_by: Mapped[Optional[str]] = mapped_column(String(32))  # approved or rejected it
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revised_by: Mapped[Optional[str]] = mapped_column(String(32))  # opened the last revision
+    held_reason: Mapped[Optional[str]] = mapped_column(String(32))  # R1 0.4: why a held action waits for review
     revision_note: Mapped[Optional[str]] = mapped_column(Text)
     revisions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))  # replaced drafts, oldest first
     recipient_phone: Mapped[Optional[str]] = mapped_column(String(20))  # phone_utils.normalize; read by the send-time opt-out check
@@ -656,7 +659,7 @@ class LendingPendingAction(LendingBase):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending', 'revising', 'approved', 'rejected', 'sending', 'sent', 'failed', 'blocked', 'expired')",
+            "status IN ('pending', 'revising', 'approved', 'rejected', 'sending', 'sent', 'failed', 'blocked', 'expired', 'held')",
             name="ck_pending_actions_status",
         ),
         Index("ix_pending_actions_status", "status", "decided_at"),
@@ -1086,6 +1089,36 @@ class LendingWebhookFailure(LendingBase):
     )
 
 
+class LendingInboundEvent(LendingBase):
+    """R1 0.5 inbound journal: every journaled webhook body, saved raw before it is processed
+    (``src.lending.inbound.journal``). ``(source, dedup_key)`` is unique, so a redelivery is a duplicate.
+    ``status``: received -> processed, or failed (the body was saved to ``webhook_failures`` as ``failure_id``;
+    a successful replay sets processed). A row still ``received`` after two minutes is run again by the 5-minute
+    cron. ``last_error_class`` is an exception class only, no PII; ``raw`` is nulled 30 days after processing."""
+
+    __tablename__ = "inbound_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(40), nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    raw: Mapped[Optional[dict]] = mapped_column(JSONB)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                  server_default=text("now()"))
+    status: Mapped[str] = mapped_column(String(12), nullable=False, server_default=text("'received'"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    failure_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("lending.webhook_failures.id", ondelete="SET NULL"))
+    last_error_class: Mapped[Optional[str]] = mapped_column(String(200))
+
+    __table_args__ = (
+        CheckConstraint("status IN ('received', 'processed', 'failed')", name="ck_lending_inbound_events_status"),
+        Index("uq_lending_inbound_events_source_key", "source", "dedup_key", unique=True),
+        Index("idx_lending_inbound_events_status_received", "status", "received_at"),
+        Index("idx_lending_inbound_events_failure", "failure_id", postgresql_where=text("failure_id IS NOT NULL")),
+    )
+
+
 class LendingCoraInboxItem(LendingBase):
     """One event for Cora to raise with the operator in her main thread before it goes to a team channel.
 
@@ -1217,6 +1250,50 @@ class LendingGlobalHaltEvent(LendingBase):
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
     set_by: Mapped[Optional[str]] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+
+class LendingChannelBreaker(LendingBase):
+    """R1 0.4: one circuit breaker per sending channel (``ghl_sms`` / ``ghl_email`` / ``instantly``), shared by every
+    sender process (``src.lending.dispatch.circuit_breaker``). Five failures in a row open it; a person reopens it."""
+
+    __tablename__ = "channel_breakers"
+
+    channel: Mapped[str] = mapped_column(String(20), primary_key=True)
+    state: Mapped[str] = mapped_column(String(8), nullable=False, default="closed", server_default=text("'closed'"))
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    last_error: Mapped[Optional[str]] = mapped_column(String(100))
+    tripped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    tripped_reason: Mapped[Optional[str]] = mapped_column(String(100))
+    reset_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reset_by: Mapped[Optional[str]] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (CheckConstraint("state IN ('closed', 'open')", name="ck_channel_breakers_state"),)
+
+
+class LendingChannelBreakerEvent(LendingBase):
+    """Every trip and reopen of a channel breaker: who, when, what was held."""
+
+    __tablename__ = "channel_breaker_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    event: Mapped[str] = mapped_column(String(16), nullable=False)  # tripped | reset
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[Optional[dict]] = mapped_column(JSONB)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (Index("idx_lending_channel_breaker_events_channel", "channel", "occurred_at"),)
+
+
+class LendingChannelRateCounter(LendingBase):
+    """Sends taken in one channel-minute (the per-minute cap, shared by every sender process)."""
+
+    __tablename__ = "channel_rate_counters"
+
+    channel: Mapped[str] = mapped_column(String(20), primary_key=True)
+    minute_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
 
 class LendingEmailOptOutMessage(LendingBase):
@@ -1410,6 +1487,51 @@ class LendingLoanFileStatusEvent(LendingBase):
     )
 
 
+class LendingDealAuditEvent(LendingBase):
+    """R1 0.8: one row per thing that happened to a deal, append-only (triggers refuse UPDATE, DELETE and TRUNCATE).
+    ``actor`` is ``cora``, ``human:<slack id or name>`` or ``system:<source>``; ``rule_version`` is the lender rule
+    snapshot in force (``lender_rule_snapshots.version_no``); ``diff`` is ``{field: {before, after}}`` for the
+    fields that changed.  ``dedupe_key`` makes a catch-up pass (card events) idempotent."""
+
+    __tablename__ = "deal_audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    loan_file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("lending.loan_files.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    rule_version: Mapped[Optional[int]] = mapped_column(Integer)
+    diff: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    detail: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    ref_table: Mapped[Optional[str]] = mapped_column(String(40))
+    ref_id: Mapped[Optional[str]] = mapped_column(String(64))
+    dedupe_key: Mapped[Optional[str]] = mapped_column(String(160))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    schema_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default=text("1"))
+
+    __table_args__ = (
+        CheckConstraint("actor ~ '^(cora|human:[^ ]+|system:[^ ]+)$'", name="ck_lending_deal_audit_events_actor"),
+        Index("idx_lending_deal_audit_events_file", "loan_file_id", "occurred_at", "id"),
+        Index("uq_lending_deal_audit_events_dedupe", "dedupe_key", unique=True, postgresql_where=text("dedupe_key IS NOT NULL")),
+    )
+
+
+class LendingLenderRuleSnapshot(LendingBase):
+    """R1 0.7: the full lender rule set after every change, append-only (a trigger refuses UPDATE and DELETE).
+    ``version_no`` is the rule version other records name (the audit ledger).  A rollback copies an old snapshot back
+    into ``lender_rule_values`` and is itself a new snapshot ("rollback to vN"); history is never rewritten."""
+
+    __tablename__ = "lender_rule_snapshots"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    rules: Mapped[Any] = mapped_column(JSONB, nullable=False)  # [{lender_key, field, value, status, note, updated_by, effective_from}]
+    created_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (Index("uq_lending_lender_rule_snapshots_version", "version_no", unique=True),)
+
+
 class LendingBorrowerProfile(LendingBase):
     """R1 0.1: one borrower.  Matched on normalized phone, then email (``state_machine.ingest_loan_file``)."""
 
@@ -1601,6 +1723,10 @@ class LendingPartnerFileUpload(LendingBase):
     content_type: Mapped[str] = mapped_column(String(80), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    quarantine_status: Mapped[Optional[str]] = mapped_column(String(20))  # 'quarantined' or 'released'; NULL = clean
+    quarantine_reason: Mapped[Optional[str]] = mapped_column(String(300))
+    item_code: Mapped[Optional[str]] = mapped_column(String(40))  # set by staff; NULL = unclassified, kept out of packages
+    superseded_by: Mapped[Optional[str]] = mapped_column(String(60))  # doc key of the staff-chosen replacement
 
     __table_args__ = (Index("idx_lending_partner_file_uploads_file", "file_id"),)
 
@@ -1735,7 +1861,8 @@ class LendingInstantlyReply(LendingBase):
     suppressed (a STOP or unsubscribe: no answer is ever drafted; ``suppressed_at`` is set once the opt-out is
     recorded, and the sweep retries one that failed) or failed (gave up after ``attempts``). ``reply_text`` is kept
     so the answer can be drafted; it is never logged or put in the inbox payload. ``action_id`` is the approval card
-    in ``pending_actions``; ``triage_posted_at`` the post in the replies channel."""
+    in ``pending_actions``; ``triage_posted_at`` the post in the replies channel. ``ghl_handoff_pending_at``: a Deal
+    reply whose GHL handoff waited out an R1 0.6 dependency pause; the sweep retries it until it is handed over."""
 
     __tablename__ = "instantly_replies"
 
@@ -1762,6 +1889,7 @@ class LendingInstantlyReply(LendingBase):
     last_error: Mapped[Optional[str]] = mapped_column(String(200))  # exception class or a fixed reason only
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
     processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    ghl_handoff_pending_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("status IN ('new', 'suppressed', 'done', 'failed')", name="ck_instantly_replies_status"),
@@ -1770,6 +1898,8 @@ class LendingInstantlyReply(LendingBase):
         Index("uq_instantly_replies_dedup", "dedup_key", unique=True),
         Index("ix_instantly_replies_open", "received_at",
               postgresql_where=text("status = 'new' OR (status = 'suppressed' AND suppressed_at IS NULL)")),
+        Index("ix_instantly_replies_handoff_pending", "ghl_handoff_pending_at",
+              postgresql_where=text("ghl_handoff_pending_at IS NOT NULL")),
     )
 
 
@@ -1916,8 +2046,48 @@ class LendingDocChaseUpload(LendingBase):
     drive_file_id: Mapped[Optional[str]] = mapped_column(String(100))  # set once copied to Josh's folder (doc_copies)
     drive_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     drive_retry_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # next try after a failure
+    quarantine_status: Mapped[Optional[str]] = mapped_column(String(20))  # 'quarantined' or 'released'; NULL = clean
+    quarantine_reason: Mapped[Optional[str]] = mapped_column(String(300))
+    superseded_by: Mapped[Optional[str]] = mapped_column(String(60))  # doc key of the staff-chosen replacement
 
     __table_args__ = (Index("idx_lending_doc_chase_uploads_chase", "chase_id"),)
+
+
+class LendingDocViewLink(LendingBase):
+    """R1 0.2: a 15-minute link an admin was given to view or download one upload. Only the token's SHA-256 is
+    stored. ``issued_to`` is ``slack:<user id>`` or ``token:<staff token id>``. A token link re-checks its token when
+    opened; a Slack link is stopped by ``revoked_at``, which Cora sets as soon as its issuer is no longer an approver
+    (Cora holds the current approver list; lending-api's copy is only as fresh as its last restart)."""
+
+    __tablename__ = "doc_view_links"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    upload_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("lending.doc_chase_uploads.id"), nullable=False)
+    issued_to: Mapped[str] = mapped_column(String(40), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (Index("idx_lending_doc_view_links_upload", "upload_id"),)
+
+
+class LendingStaffApiToken(LendingBase):
+    """R1 0.2: a person's token for the staff document API. Only its SHA-256 is stored; the raw token is shown once
+    when issued (``python -m src.lending.security.staff_tokens``). Valid until ``expires_at`` (90 days) or revoked."""
+
+    __tablename__ = "staff_api_tokens"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    role: Mapped[str] = mapped_column(String(10), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (CheckConstraint("role IN ('admin', 'caller')", name="ck_lending_staff_api_tokens_role"),)
 
 
 class LendingDocChaseTouch(LendingBase):
@@ -2149,6 +2319,176 @@ class LendingSunbizLlcContact(LendingBase):
 
     __table_args__ = (
         CheckConstraint("subject_role IN ('officer', 'agent')", name="ck_lending_sunbiz_llc_contacts_role"),
+    )
+
+
+class LendingDependencyHealth(LendingBase):
+    """R1 0.6: when each outside service or feed last worked (``src.lending.dependency_health``). One row per
+    dependency key from ``config/lending_fallbacks.py``; a success clears ``failing_since``. An opt-out feed whose
+    ``last_success_at`` is older than its limit means suppression cannot be verified for the channels it protects."""
+
+    __tablename__ = "dependency_health"
+
+    dependency: Mapped[str] = mapped_column(String(40), primary_key=True)
+    last_success_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    failing_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    detail: Mapped[Optional[str]] = mapped_column(String(200))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+
+class LendingDependencyAlert(LendingBase):
+    """R1 0.6: one row per alert episode key (a stale feed, LendingFlow silence), so each episode posts once when it
+    starts and once when it clears. The episode is saved before it is posted; ``unposted`` names the post Slack has
+    not accepted yet, retried every pass until it is."""
+
+    __tablename__ = "dependency_alerts"
+
+    alert_key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    detail: Mapped[Optional[str]] = mapped_column(String(300))
+    unposted: Mapped[Optional[str]] = mapped_column(String(12))  # start(_mon) / clear / clear_missed / clr_miss_mon: Slack has not taken it
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+
+class LendingExhaustedPhone(LendingBase):
+    """R1 0.6: a phone that reached the total attempt history cap (6 attempts in 10 business days). The mark stays
+    after the attempts age out, so the phone never reloads from a calling list; only a new inbound (a LendingFlow lead
+    or a website form for that phone) clears it (``cleared_at``)."""
+
+    __tablename__ = "exhausted_phones"
+
+    phone: Mapped[str] = mapped_column(String(20), primary_key=True)
+    exhausted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    cleared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    cleared_reason: Mapped[Optional[str]] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+
+class LendingLenderPackage(LendingBase):
+    """A drafted package for one file and one secondary lender; at most one open (not submitted / dismissed) per pair."""
+
+    __tablename__ = "lender_packages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False)  # loan_file | lf_lead
+    source_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lender_key: Mapped[str] = mapped_column(String(60), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default=text("'draft'"))
+    box_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    fit_result: Mapped[Optional[dict]] = mapped_column(JSONB)
+    checklist: Mapped[Optional[list]] = mapped_column(JSONB)
+    validator_verdict: Mapped[Optional[dict]] = mapped_column(JSONB)
+    overrides: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    screen_fingerprint: Mapped[Optional[str]] = mapped_column(String(64))
+    deal_facts_path: Mapped[Optional[str]] = mapped_column(String(300))
+    card_channel: Mapped[Optional[str]] = mapped_column(String(40))
+    card_ts: Mapped[Optional[str]] = mapped_column(String(40))
+    card_refresh_pending: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (
+        CheckConstraint("status IN ('draft','blocked','ready','submitted','dismissed')",
+                        name="ck_lending_lender_packages_status"),
+        CheckConstraint("source_type IN ('loan_file','lf_lead')", name="ck_lending_lender_packages_source_type"),
+        Index("idx_lending_lender_packages_source", "source_type", "source_id"),
+        Index("uq_lending_lender_packages_open", "source_type", "source_id", "lender_key", unique=True,
+              postgresql_where=text("status NOT IN ('submitted','dismissed')")),
+    )
+
+
+class LendingLoanFileGuarantor(LendingBase):
+    """A guarantor staff recorded on a loan file; the packet validator accepts their name on the file's documents."""
+
+    __tablename__ = "loan_file_guarantors"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    loan_file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("lending.loan_files.id", ondelete="CASCADE"),
+                                              nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    added_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (UniqueConstraint("loan_file_id", "name", name="uq_lending_loan_file_guarantors_name"),)
+
+
+# ── R1 0.9: Shadow mode ─────────────────────────────────────────────────────────
+
+class LendingShadowClass(LendingBase):
+    """One named decision-maker in the shadow harness (R1 0.9).
+
+    ``mode`` = off | shadow | live.  ``live`` is not wired for the auto-send judge in this release.
+    ``started_at`` is set when mode transitions to shadow; ``ended_at`` when it moves back to off.
+    ``changed_by`` is the CLI operator who ran ``--start`` / ``--stop``.
+    """
+
+    __tablename__ = "shadow_classes"
+
+    class_name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(10), nullable=False, default="off", server_default=text("'off'"))
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    changed_by: Mapped[Optional[str]] = mapped_column(String(80))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+    __table_args__ = (
+        CheckConstraint("mode IN ('off', 'shadow', 'live')", name="ck_lending_shadow_classes_mode"),
+    )
+
+
+class LendingShadowDecision(LendingBase):
+    """One shadow prediction by one class for one card (R1 0.9).
+
+    ``subject_kind`` = pending_action | lead | loan_file.  ``subject_ref`` is the string key
+    (e.g. ``"action:42"`` for a pending action with id 42).  Unique on ``(class_name, subject_ref)``
+    so sweeps are idempotent.
+
+    ``inputs`` holds references and features only — no phone, email or message body.
+    ``proposed`` is the judge's prediction payload (e.g. ``{"decision": "approve"}``) plus optional confidence.
+    ``rule_version`` is the lender rule version at card creation; NULL before snapshots exist.
+
+    Match fields (filled in by later sweeps):
+    * ``actual`` = approve | edit | reject | no_decision
+    * ``decision_match`` = True when proposed == actual
+    * ``decision_seconds`` = seconds from card creation to Josh's decision
+    * ``edit_distance`` = normalised Levenshtein of first draft vs final text
+    * ``send_result`` = sent | failed | held
+    * ``deal_outcome`` = funded | paid | declined (only for cards with a deal_ref)
+    """
+
+    __tablename__ = "shadow_decisions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    class_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    class_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    subject_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    subject_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    inputs: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    rule_version: Mapped[Optional[int]] = mapped_column(Integer)
+    confidence: Mapped[Optional[float]] = mapped_column(Numeric(5, 4))
+    proposed: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+    # match fields — filled in by later sweeps
+    actual: Mapped[Optional[str]] = mapped_column(String(16))
+    decision_match: Mapped[Optional[bool]] = mapped_column(Boolean)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    decision_seconds: Mapped[Optional[float]] = mapped_column(Numeric(10, 2))
+    edit_distance: Mapped[Optional[float]] = mapped_column(Numeric(5, 4))
+    send_result: Mapped[Optional[str]] = mapped_column(String(16))
+    deal_outcome: Mapped[Optional[str]] = mapped_column(String(20))
+    outcome_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("subject_kind IN ('pending_action', 'lead', 'loan_file')",
+                        name="ck_lending_shadow_decisions_subject_kind"),
+        CheckConstraint("actual IN ('approve', 'edit', 'reject', 'no_decision') OR actual IS NULL",
+                        name="ck_lending_shadow_decisions_actual"),
+        CheckConstraint("send_result IN ('sent', 'failed', 'held') OR send_result IS NULL",
+                        name="ck_lending_shadow_decisions_send_result"),
+        Index("uq_lending_shadow_decisions_class_ref", "class_name", "subject_ref", unique=True),
+        Index("ix_lending_shadow_decisions_created_at", "created_at"),
     )
 
 

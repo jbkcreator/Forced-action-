@@ -4,7 +4,7 @@ Josh moves a deal by hand in GHL; the ``/webhooks/lending/ghl-stage`` webhook ha
 
 * "Funded" -> ``transition(FUNDED)``.
 * "Paid"   -> a payment event (``record_payment(mark_paid=True)``), which moves a FUNDED file to PAID.  On a file that
-  is not FUNDED the move is refused like any other skipped stage.
+  is CLOSING, a recorded Funded webhook allows the bridge to apply both steps in sequence.
 
 Which file: only the file **linked** to the GHL opportunity (``loan_files.ghl_opportunity_id``). A GHL event carries no
 loan file id, and a borrower can have more deals in GHL than files here, so a phone match could move the wrong loan
@@ -32,6 +32,7 @@ from typing import Optional, Sequence
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.lending.audit import deal_ledger
 from src.lending.closing.blockers import current_stage
 from src.lending.contracts import LoanStage
 from src.lending.cora_inbox import add_to_inbox_safely
@@ -92,6 +93,14 @@ def apply_stage(db: Session, *, opportunity_id: str, stage_name: str, phone: Opt
     file_id, current = int(row.id), LoanStage(row.stage)
     event_id = f"{opportunity_id}:{stage_key}@{current.value}"
     try:
+        if target is LoanStage.PAID and current is LoanStage.CLOSING and db.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM lending.ghl_stage_events "
+            "WHERE ghl_opportunity_id = :opp AND stage_key = 'funded' "
+            "AND raw_event->>'source' IS DISTINCT FROM 'reconcile')"
+        ), {"opp": opportunity_id}).scalar():
+            transition(db, file_id, LoanStage.FUNDED, source=SOURCE, actor=ACTOR,
+                       source_event_id=f"{opportunity_id}:funded@{current.value}")
+            current = LoanStage.FUNDED
         if target is LoanStage.PAID and current is LoanStage.FUNDED:
             result = record_payment(db, file_id, source=SOURCE, payment_id=event_id, actor=ACTOR, mark_paid=True)
             return "applied" if result.paid else "duplicate"
@@ -100,13 +109,16 @@ def apply_stage(db: Session, *, opportunity_id: str, stage_name: str, phone: Opt
         return "rejected"  # stored as a rejected event, card queued (state_machine.transition)
 
 
-def link(db: Session, loan_file_id: int, opportunity_id: str) -> Optional[str]:
-    """A person ties a loan file to its GHL deal, then the deal's current GHL stage is applied (None when that stage
-    has no loan meaning). Raises ValueError when the file does not exist or either side is already linked elsewhere.
-    The caller commits."""
+def link(db: Session, loan_file_id: int, opportunity_id: str, *, actor: str = "system:ghl_link") -> Optional[str]:
+    """A person ties a loan file to its GHL deal (recorded in the deal ledger), then the deal's current GHL stage is
+    applied (None when that stage has no loan meaning). Raises ValueError when the file does not exist or either side is
+    already linked elsewhere. The caller commits."""
     if db.execute(_LINK, {"id": loan_file_id, "opp": opportunity_id}).rowcount != 1:
         raise ValueError(f"loan file {loan_file_id} not found, or it or GHL deal {opportunity_id} is already linked "
                          "to something else")
+    deal_ledger.record(db, loan_file_id, "field_update", actor=actor,
+                       diff={"ghl_opportunity_id": {"before": None, "after": opportunity_id}},
+                       detail={"source": "ghl_link"}, dedupe_key=f"ghl_link:{loan_file_id}:{opportunity_id}")
     current = current_stage(db, opportunity_id)
     return apply_stage(db, opportunity_id=opportunity_id, stage_name=current[0]) if current else None
 
@@ -120,7 +132,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         with lending_session() as db:
-            outcome = link(db, int(args.link[0]), args.link[1])
+            import getpass
+
+            outcome = link(db, int(args.link[0]), args.link[1], actor=deal_ledger.human(f"cli:{getpass.getuser()}"))
     except ValueError as exc:
         sys.stdout.write(f"{exc}\n")
         return 2
