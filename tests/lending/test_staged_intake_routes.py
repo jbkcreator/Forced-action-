@@ -244,7 +244,7 @@ def test_refinance_maps_to_dscr_or_bridge(engine, client, refi_kind, loan_type) 
     app = _rows(engine, "intake_applications")[0]
     assert app["stage"] == "stage2" and app["refi_kind"] == refi_kind
     assert service.loan_type_of(app["purpose"], app["refi_kind"]).value == loan_type
-    assert _answers(engine)["payoff_amount"] == 150000
+    assert _answers(engine)["payoff_amount"] == 150000 and _answers(engine)["loan_type"] == loan_type
 
 
 def test_refinance_without_its_kind_is_refused(engine, client) -> None:
@@ -375,6 +375,14 @@ def test_the_buyer_completes_the_wholesaler_draft(engine, client) -> None:
     assert 'name="purchase_price" value="$180,000"' in page.text
     apps = _rows(engine, "intake_applications")
     assert len(apps) == 1 and apps[0]["stage"] == "stage1" and apps[0]["web_lead_id"] == 101
+
+
+def test_the_buyers_own_contract_replaces_the_wholesalers(engine, client) -> None:
+    token = _buyer_link(client, engine, files={"contract": ("contract.pdf", io.BytesIO(PDF), "application/pdf")})
+    _stage1(client, {**STAGE1, "buyer_token": token},
+            files={"contract": ("newer.pdf", io.BytesIO(PDF), "application/pdf")})
+    contract = [row for row in _rows(engine, "intake_lookups") if row["kind"] == "contract"]
+    assert len(contract) == 1 and json.loads(contract[0]["result"]) == {"upload_id": 2}
 
 
 def test_a_buyer_link_works_once(engine, client) -> None:

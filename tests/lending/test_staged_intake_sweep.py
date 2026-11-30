@@ -144,6 +144,16 @@ def test_a_claimed_row_is_not_run_twice_and_a_stale_claim_is_recovered(engine, p
     assert _lookups(engine)["sunbiz"]["status"] == "ready"
 
 
+def test_a_run_that_crashed_on_its_last_attempt_is_closed_not_retried_forever(engine, ports) -> None:
+    _application(engine, kinds=("sunbiz",))
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE lending.intake_lookups SET status = 'running', claimed_at = :t, attempts = :n"),
+                     {"t": NOW - timedelta(hours=1), "n": LOOKUP_MAX_ATTEMPTS})
+    assert _run(engine, ports) == 0 and ports.sunbiz.calls == []
+    row = _lookups(engine)["sunbiz"]
+    assert row["status"] == "failed" and row["last_error"] == "abandoned mid-run"
+
+
 def test_parcel_lookup_off_means_no_call(engine, ports) -> None:
     _application(engine, kinds=("parcel",))
     _run(engine, ports, parcel_enabled=False)

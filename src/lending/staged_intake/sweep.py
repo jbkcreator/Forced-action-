@@ -67,8 +67,12 @@ class _Skip(Exception):
         self.reason = reason
 
 
-_ELIGIBLE = ("((status IN ('pending', 'failed') AND attempts < :max AND (next_attempt_at IS NULL "
-             "OR next_attempt_at <= :now)) OR (status = 'running' AND claimed_at < :stale_before))")
+_ELIGIBLE = ("(attempts < :max AND ((status IN ('pending', 'failed') AND (next_attempt_at IS NULL "
+             "OR next_attempt_at <= :now)) OR (status = 'running' AND claimed_at < :stale_before)))")
+# A run that crashed the process on its last attempt is never claimed again: close it as failed.
+_ABANDONED = text("UPDATE lending.intake_lookups SET status = 'failed', last_error = 'abandoned mid-run', "
+                  "next_attempt_at = NULL, updated_at = :now "
+                  "WHERE status = 'running' AND attempts >= :max AND claimed_at < :stale_before")
 _DUE = text(f"SELECT id FROM lending.intake_lookups WHERE {_ELIGIBLE} ORDER BY updated_at, id LIMIT :limit")
 _CLAIM = text(f"UPDATE lending.intake_lookups SET status = 'running', attempts = attempts + 1, claimed_at = :now, "
               f"updated_at = :now WHERE id = :id AND {_ELIGIBLE} "
@@ -83,6 +87,7 @@ def run_sweep(db: Session, *, ports: Ports, now: Optional[datetime] = None, parc
               post: Callable[[str], Any]) -> int:
     """Run every due lookup; returns how many were claimed. Commits per step; never raises per row."""
     now = now or datetime.now(timezone.utc)
+    db.execute(_ABANDONED, _window(now))
     ids = db.execute(_DUE, {**_window(now), "limit": SWEEP_BATCH_SIZE}).scalars().all()
     db.commit()
     ran = 0

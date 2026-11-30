@@ -263,8 +263,11 @@ def queue_lookup(db: Session, application_id: int, kind: str, now: datetime, *, 
 
 
 def _queue_contract(db: Session, application_id: int, stored: Optional[StoredContract], now: datetime) -> None:
+    """The newest contract is the one read: a buyer's upload replaces the wholesaler's."""
     if stored is None:
         return
+    db.execute(text("DELETE FROM lending.intake_lookups WHERE application_id = :app AND kind = :kind "
+                    "AND status <> 'running'"), {"app": application_id, "kind": LOOKUP_CONTRACT})
     if stored.quarantined:
         queue_lookup(db, application_id, LOOKUP_CONTRACT, now, status="skipped", result={"reason": "quarantined"})
     else:
@@ -452,6 +455,8 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     columns: dict[str, Any] = {"refi_kind": answers.get("refi_kind")}
     if submit:
         columns.update(stage="stage2", stage2_at=now)
+        loan_type = loan_type_of(application.purpose, answers.get("refi_kind"))
+        answers["loan_type"] = loan_type.value if loan_type else None
     _write_answers(db, application.id, answers, application.consents, now, **columns)
     deliver = False
     if submit and application.web_lead_id is not None:
@@ -460,7 +465,8 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
         deliver = writer.merge(db, application.web_lead_id, data)
         logger.info("[staged-intake] stage 2 in: application %s details_added=%s", application.id, deliver)
     updated = load(db, application.id)
-    assert updated is not None
+    if updated is None:
+        raise LookupError(f"intake application {application.id} vanished mid-save")
     return Stage2Result(updated, deliver)
 
 

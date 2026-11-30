@@ -1,6 +1,6 @@
 """The live ``ResumeNotifier``: the borrower asked for their save-and-resume link (D10).
 
-Email when the application has one (GoHighLevel email sender), otherwise a text, and only when the number has text
+An email when the application has one (GoHighLevel email sender), and a text only when the number has text
 consent (``has_text_consent``). Both senders carry the lending send rails (emergency halt, channel breaker, rate cap,
 cold-lead check). Best effort: the link is always shown on screen, so a failed send is logged, never raised.
 """
@@ -26,10 +26,14 @@ class GhlResumeNotifier:
         try:
             if email:
                 self._email(application_id, link, email, phone, first_name)
-            elif phone:
-                self._text(application_id, link, phone, first_name)
         except Exception as exc:  # class only: GHL errors can echo the recipient
-            logger.error("[staged-intake] resume link for application %s not sent (%s)", application_id,
+            logger.error("[staged-intake] resume link for application %s not emailed (%s)", application_id,
+                         type(exc).__name__)
+        try:
+            if phone:
+                self._text(application_id, link, phone, first_name)
+        except Exception as exc:
+            logger.error("[staged-intake] resume link for application %s not texted (%s)", application_id,
                          type(exc).__name__)
 
     @staticmethod

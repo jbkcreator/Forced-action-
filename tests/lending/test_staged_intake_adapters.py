@@ -169,3 +169,48 @@ def test_the_staging_guard_refuses_a_different_database() -> None:
     check_expected_database("postgresql://u:p@localhost:5432/distress_db", "")  # unset: no check
     with pytest.raises(RuntimeError, match="distress_dev"):
         check_expected_database("postgresql://u:p@localhost:5432/distress_db", "distress_dev")
+
+
+# -- resume notifier --------------------------------------------------------------------------------
+
+def test_the_resume_link_is_emailed_and_texted_only_with_consent(monkeypatch) -> None:
+    from src.lending.staged_intake import notify
+
+    sent: list[str] = []
+    monkeypatch.setattr(notify.GhlResumeNotifier, "_email", staticmethod(lambda *a: sent.append("email")))
+    monkeypatch.setattr(notify.GhlResumeNotifier, "_text", staticmethod(lambda *a: sent.append("text")))
+    notify.GhlResumeNotifier().send(application_id=1, link="https://x/l", email="a@b.co", phone="+18135550142",
+                                    first_name="Mike")
+    assert sent == ["email", "text"]  # _text itself checks text consent before sending
+
+
+def test_a_failed_email_still_lets_the_text_go(monkeypatch) -> None:
+    from src.lending.staged_intake import notify
+
+    sent: list[str] = []
+
+    def broken(*args):
+        raise RuntimeError("ghl down")
+
+    monkeypatch.setattr(notify.GhlResumeNotifier, "_email", staticmethod(broken))
+    monkeypatch.setattr(notify.GhlResumeNotifier, "_text", staticmethod(lambda *a: sent.append("text")))
+    notify.GhlResumeNotifier().send(application_id=1, link="https://x/l", email="a@b.co", phone="+18135550142",
+                                    first_name=None)
+    assert sent == ["text"]
+
+
+# -- staff view -------------------------------------------------------------------------------------
+
+def test_the_staff_view_shows_standing_and_the_fallbacks() -> None:
+    from src.lending.staged_intake import service, show
+
+    app = service.Application(7, "stage2", "flip", None, {"llc_name": "Oak Holdings LLC", "loan_type": "FIX_AND_FLIP",
+                                                         "phone": "+18135550142"}, 1, "Maria Lopez", 101)
+    text = show.render(app, {
+        "sunbiz": {"status": "ready", "result": {"standing": "ACTIVE", "doc_number": "L23000123456"}},
+        "parcel": {"status": "skipped", "result": {"reason": "parcel lookup off"}},
+        "contract": {"status": "failed", "result": None},
+    })
+    assert '"standing": "ACTIVE"' in text and "Maria Lopez" in text and "FIX_AND_FLIP" in text
+    assert "parcel: not available (parcel lookup off)" in text and "contract: not read" in text
+    assert "5550142" not in text

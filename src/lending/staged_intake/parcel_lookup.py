@@ -44,10 +44,16 @@ def _params(address: str) -> dict[str, str]:
     return {"address": address.strip()}
 
 
+def _single_get(url: str, **kwargs: Any) -> Any:
+    """One plain attempt. Deliberately not ``requests_get_with_retry``: it logs the exception text, which holds the
+    request URL with the borrower's property address in its query; the sweep owns retry and logs the class only."""
+    return requests.get(url, **kwargs)
+
+
 class AttomParcel:
     def __init__(self, api_key: str, *, http_get: Optional[Callable[..., Any]] = None) -> None:
         self._key = api_key
-        self._get = http_get or requests.get
+        self._get = http_get or _single_get
 
     def lookup(self, address: str) -> ParcelFacts:
         try:
