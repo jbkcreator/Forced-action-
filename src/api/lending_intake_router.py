@@ -31,7 +31,9 @@ from config.lending_staged_intake import (
     LOOKUP_PENDING,
     LOOKUP_RUNNING,
     MAX_CONTRACT_BYTES,
+    PRIVACY_URL,
     PURPOSES,
+    TERMS_URL,
     RATE_LIMIT_PER_WINDOW,
     RATE_LIMIT_SCOPE,
     RATE_LIMIT_WINDOW_SECONDS,
@@ -139,7 +141,8 @@ def _stage1_page(values: dict[str, Any], *, errors: Optional[list[str]] = None, 
                  referrer: Optional[str] = None, status_code: int = 200) -> HTMLResponse:
     return page("stage1.html", status_code=status_code, fields=STAGE1_FIELDS, values=values, errors=errors or [],
                 buyer_token=buyer_token, referrer=referrer, consent_boxes=CONSENT_BOXES,
-                occupancy_question=WEB_QUESTION, max_mb=MAX_CONTRACT_BYTES // (1024 * 1024))
+                occupancy_question=WEB_QUESTION, max_mb=MAX_CONTRACT_BYTES // (1024 * 1024),
+                privacy_url=PRIVACY_URL, terms_url=TERMS_URL)
 
 
 def _stage2_page(db: Session, application: service.Application, session_token: str, *,

@@ -131,6 +131,8 @@ def test_stage1_page_shows_the_short_form_and_the_consent_wording(client) -> Non
         assert f'name="{name}"' in page.text
     assert "loan_amount" not in page.text and "credit_band" not in page.text
     assert "operated by HEU AI LLC" in page.text
+    assert 'href="https://nextdeallending.com/privacy/"' in page.text
+    assert 'href="https://nextdeallending.com/terms/"' in page.text
 
 
 def test_stage1_with_only_the_required_fields_creates_one_lead_and_stores_unknowns_as_none(engine, client) -> None:

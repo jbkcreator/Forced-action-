@@ -26,6 +26,7 @@
     {% for box in consent_boxes %}
     <label class="consent"><input type="checkbox" name="{{ box.name }}" value="yes"{% if values.get(box.name) %} checked{% endif %}><span>{{ box.text }}</span></label>
     {% endfor %}
+    <p class="hint">See our <a href="{{ privacy_url }}">Privacy Policy</a> and <a href="{{ terms_url }}">Terms</a>.</p>
   </fieldset>
   <div class="submit-bar"><button type="submit">Continue</button></div>
 </form>

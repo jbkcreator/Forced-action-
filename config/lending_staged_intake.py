@@ -119,6 +119,9 @@ RESUME_MAX_WRONG_TRIES = 3
 # Uploads (D11): one purchase contract per application. No HEIC: the reader cannot open it, and iPhones send a JPEG
 # when the page does not accept HEIC.
 MAX_CONTRACT_BYTES = 15 * 1024 * 1024
+# Shown under the Stage 1 consent boxes, as on the website form (carriers check the opt-in page links them).
+PRIVACY_URL = "https://nextdeallending.com/privacy/"
+TERMS_URL = "https://nextdeallending.com/terms/"
 CONTRACT_TYPES = {
     ".pdf": {"application/pdf"},
     ".jpg": {"image/jpeg"},
