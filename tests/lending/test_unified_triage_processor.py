@@ -63,8 +63,10 @@ class FakeSession:
         self.executed.append((sql, params or {}))
         if "FOR UPDATE SKIP LOCKED" in sql:  # one item per claim, never one this run already took
             seen, pending = set((params or {}).get("seen", ())), (params or {}).get("pending", False)
-            return _Result([r for r in self.rows if r["id"] not in seen
-                            and (r.get("intent") == "stop") == pending][:1])
+            due = [r for r in self.rows if r["id"] not in seen and (r.get("intent") == "stop") == pending]
+            if pending:  # as the SQL: fewest attempts first, then oldest
+                due.sort(key=lambda r: (r["attempts"], r["received_at"]))
+            return _Result(due[:1])
         if "INSERT INTO lending.cora_inbox" in sql:
             return _Result(scalar=1)
         return _Result()
@@ -561,3 +563,21 @@ def test_stuck_stop_requests_never_use_up_the_sweep_for_new_messages(monkeypatch
     result = proc.run(limit=10)
     assert result.triaged == 1 and any("*Dead*" in line for line in calls.triage)
     assert len(session.params("intent = 'stop' WHERE id")) == 10  # every stuck stop was still retried
+
+
+def test_pending_stops_rotate_so_later_ones_are_retried_too(monkeypatch):
+    """Re-review (PR #488): more than ten stuck stops; the newer ones get their turn instead of the same oldest ten."""
+    monkeypatch.setattr(unified_triage, "propagate_opt_out", _boom)
+    old = [row(id=100 + i, attempts=MAX_ATTEMPTS + 1, intent="stop", triage_posted_at=NOW,
+               received_at=NOW - timedelta(hours=5, minutes=i)) for i in range(10)]
+    newer = [row(id=200 + i, attempts=MAX_ATTEMPTS - 1, intent="stop", triage_posted_at=None,
+                 received_at=NOW - timedelta(minutes=i)) for i in range(3)]
+    proc, session, calls = build(old + newer, FakeModel())
+    proc.run(limit=10)
+    retried = [p["id"] for p in session.params("intent = 'stop' WHERE id")]
+    assert set(retried) >= {200, 201, 202}  # the newer stops are retried although ten older ones keep failing
+    assert sum("NOT suppressed" in line for line in calls.triage) == 3  # and their alerts go out
+
+
+def test_the_pending_queue_is_ordered_by_attempts_then_age():
+    assert "ORDER BY CASE WHEN :pending THEN attempts END, received_at" in str(unified_triage._CLAIM)

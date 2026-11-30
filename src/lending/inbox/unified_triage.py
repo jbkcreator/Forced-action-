@@ -295,7 +295,8 @@ EARLY_STAGES = [stage.value for stage in LOAN_STAGE_ORDER if stage not in (LoanS
 # item this one is still working on (a batch claimed at once would lose the other rows' locks at the first commit).
 # A stop request whose opt-out could not be recorded (intent 'stop') is retried every sweep, past the attempt limit,
 # until it is suppressed: it never becomes 'failed'. Pending stops have their own budget (``:pending``), so stuck
-# opt-outs can never use up a sweep and leave new messages waiting.
+# opt-outs can never use up a sweep and leave new messages waiting. Pending stops go fewest attempts first: each
+# failed retry adds one, so the retries rotate through all of them instead of the same oldest few.
 _CLAIM = text("""
     SELECT id, dedup_key, source, channel, ghl_contact_id, phone, email, first_name, subject, body, occurred_at,
            received_at, answered_by, ai_handoff, attempts, intent, triage_posted_at
@@ -304,7 +305,7 @@ _CLAIM = text("""
        AND (COALESCE(intent, '') = 'stop') = :pending
        AND (channel <> 'ghl_sms' OR ai_handoff OR received_at < now() - make_interval(secs => :grace))
        AND id <> ALL(:seen)
-     ORDER BY received_at
+     ORDER BY CASE WHEN :pending THEN attempts END, received_at
      LIMIT 1
        FOR UPDATE SKIP LOCKED
 """)
