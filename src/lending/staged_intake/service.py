@@ -30,7 +30,9 @@ from config.lending_staged_intake import (
     LOAN_TYPE_BY_PURPOSE,
     LOAN_TYPE_BY_REFI_KIND,
     LOOKUP_CONTRACT,
+    LOOKUP_GHL_NOTE,
     LOOKUP_PARCEL,
+    LOOKUP_READY,
     LOOKUP_SUNBIZ,
     PURPOSE_REFI,
     PURPOSES,
@@ -499,6 +501,7 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     if submit and application.web_lead_id is not None:
         data = _web_lead_input(answers, UNKNOWN, application.consents)
         deliver = writer.merge(db, application.web_lead_id, data)
+        queue_lookup(db, application.id, LOOKUP_GHL_NOTE, now)  # the full deal details reach GHL as one note
         logger.info("[staged-intake] stage 2 in: application %s details_added=%s", application.id, deliver)
     updated = load(db, application.id)
     if updated is None:
@@ -539,6 +542,40 @@ def contract_address_note(db: Session, application: Application) -> Optional[str
     if not found or _address_key(str(found)) == _address_key(typed):
         return None
     return str(found)
+
+
+def _shown(spec: Field, value: Any) -> str:
+    if spec.kind == "money" and isinstance(value, (int, float)):
+        return f"${int(value):,}"
+    if spec.kind == "select":
+        return dict(spec.options).get(value, str(value))
+    return str(value)
+
+
+def deal_details(application: Application) -> list[tuple[str, str]]:
+    """The Stage 2 answers given so far as (form label, shown value), in form order; unanswered ones left out."""
+    answers = application.answers
+    return [(spec.label, _shown(spec, answers[spec.key])) for spec in stage2_fields(application.purpose)
+            if answers.get(spec.key) not in (None, "")]
+
+
+def deal_note(application: Application, lookups: Mapping[str, Mapping[str, Any]]) -> str:
+    """The GHL note for a completed application: what the lead's own fields cannot hold. Stage 1 contact details are
+    already on the contact and are not repeated."""
+    answers = application.answers
+    lines = [f"Online application {application.id}: deal details from the borrower.",
+             f"Loan for: {PURPOSES.get(application.purpose or '', '-')}"
+             + (f" ({application.loan_type})" if application.loan_type else "") + "."]
+    if answers.get("property_address"):
+        lines.append(f"Property: {answers['property_address']}.")
+    if application.partner_name:
+        lines.append(f"Referred by: {application.partner_name}.")
+    if answers.get("llc_name"):
+        sunbiz = lookups.get(LOOKUP_SUNBIZ) or {}
+        standing = (sunbiz.get("result") or {}).get("standing") if sunbiz.get("status") == LOOKUP_READY else None
+        lines.append(f"LLC: {answers['llc_name']} (Sunbiz: {standing or 'not checked yet'}).")
+    lines.extend(f"{label}: {value}" for label, value in deal_details(application))
+    return "\n".join(lines)
 
 
 def lookup_results(db: Session, application_id: int) -> dict[str, dict[str, Any]]:

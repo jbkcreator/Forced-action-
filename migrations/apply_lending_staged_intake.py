@@ -75,6 +75,10 @@ def apply_to(conn: Connection, schema: str = LENDING_SCHEMA) -> None:
             updated_at      timestamptz NOT NULL DEFAULT now(),
             CONSTRAINT uq_lending_intake_lookups_application_kind UNIQUE (application_id, kind)
         )""",
+        # The kind list grew after the first apply (ghl_note): replace the check so a re-run brings it up to date.
+        f"ALTER TABLE {s}.intake_lookups DROP CONSTRAINT IF EXISTS ck_lending_intake_lookups_kind",
+        f"ALTER TABLE {s}.intake_lookups ADD CONSTRAINT ck_lending_intake_lookups_kind "
+        f"CHECK (kind IN ({_in(LOOKUP_KINDS)}))",
         f"CREATE INDEX IF NOT EXISTS ix_lending_intake_lookups_due ON {s}.intake_lookups (status, next_attempt_at)",
         f"""CREATE TABLE IF NOT EXISTS {s}.intake_paid_calls (
             id             bigserial PRIMARY KEY,

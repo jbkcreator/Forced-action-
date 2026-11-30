@@ -136,6 +136,12 @@ class ContractReader(Protocol):
     def read(self, stored_path: str, content_type: str) -> ContractReading: ...
 
 
+class DealNotePoster(Protocol):
+    """Adds one note to a GoHighLevel contact; raises ``LookupFailed`` (retried) when GHL refuses or is down."""
+
+    def post(self, contact_id: str, body: str) -> None: ...
+
+
 class FakeSunbiz:
     def __init__(self, results: Optional[dict[str, SunbizResult]] = None, error: Optional[Exception] = None) -> None:
         self.results, self.error, self.calls = results or {}, error, []
@@ -167,6 +173,16 @@ class FakeContractReader:
         if self.error is not None:
             raise self.error
         return self.reading
+
+
+class FakeDealNote:
+    def __init__(self, error: Optional[Exception] = None) -> None:
+        self.error, self.posted = error, []
+
+    def post(self, contact_id: str, body: str) -> None:
+        if self.error is not None:
+            raise self.error
+        self.posted.append((contact_id, body))
 
 
 # --------------------------------------------------------------------------- resume link

@@ -1,0 +1,29 @@
+"""The live ``DealNotePoster``: one note on the lead's GoHighLevel contact, through the website-lead GHL client.
+
+Same Next Deal Lending sub-account and HTTP client as the website-lead delivery (``web_lead_ghl.GhlLeadSink``). A
+refused or failed call is ``LookupFailed`` with the step and status only (never the note text), retried by the sweep.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from src.lending.staged_intake.ports import LookupFailed
+from src.lending.web_lead_ghl import GhlLeadSink, get_live_sink
+from src.lending.web_leads import DeliveryError
+
+
+class GhlDealNote:
+    def __init__(self, sink: GhlLeadSink) -> None:
+        self._sink = sink
+
+    def post(self, contact_id: str, body: str) -> None:
+        try:
+            self._sink.add_contact_note(contact_id, body)
+        except DeliveryError as exc:
+            raise LookupFailed(str(exc)[:200]) from None
+
+
+def default_ghl_note() -> Optional[GhlDealNote]:
+    """None while the Next Deal Lending GHL account is not configured (the note is then skipped)."""
+    sink = get_live_sink()
+    return GhlDealNote(sink) if isinstance(sink, GhlLeadSink) else None

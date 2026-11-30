@@ -1,4 +1,5 @@
-"""Run the staged intake's background lookups (R1 1.8): Sunbiz standing, ATTOM parcel facts, contract reading.
+"""Run the staged intake's background lookups (R1 1.8): Sunbiz standing, ATTOM parcel facts, contract reading, and
+the completed application's deal-details note on the lead's GHL contact (skipped while GHL is not configured).
 
 Claims due ``lending.intake_lookups`` rows and retries failures with backoff (``config.lending_staged_intake``).
 No-op while ``LENDING_STAGED_INTAKE_ENABLED`` is false. Parcel lookups run only with ``LENDING_PARCEL_LOOKUP_ENABLED``
@@ -15,6 +16,7 @@ import logging
 from config.settings import get_settings
 from src.lending.db import lending_session
 from src.lending.staged_intake.contract_reader import ClaudeContractReader
+from src.lending.staged_intake.ghl_note import default_ghl_note
 from src.lending.staged_intake.parcel_lookup import default_parcel
 from src.lending.staged_intake.sunbiz_lookup import PlaywrightSunbiz
 from src.lending.staged_intake.sweep import Ports, run_sweep
@@ -38,7 +40,8 @@ def run() -> int:
     if not settings.lending_staged_intake_enabled:
         return 0
     parcel = default_parcel()
-    ports = Ports(sunbiz=PlaywrightSunbiz(), parcel=parcel, contract=ClaudeContractReader())
+    ports = Ports(sunbiz=PlaywrightSunbiz(), parcel=parcel, contract=ClaudeContractReader(),
+                  ghl_note=default_ghl_note())
     try:
         with lending_session() as db:
             ran = run_sweep(db, ports=ports, parcel_enabled=bool(settings.lending_parcel_lookup_enabled and parcel),

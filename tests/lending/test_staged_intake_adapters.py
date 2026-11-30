@@ -247,3 +247,24 @@ def test_the_partner_door_token_is_redacted_from_the_access_log() -> None:
 
     line = '"POST /api/lending/partners/On7Fhw-Nup_byeH/buyer-link HTTP/1.1" 200'
     assert "On7Fhw-Nup_byeH" not in redact_upload_tokens(line) and "/buyer-link" in redact_upload_tokens(line)
+
+
+def test_the_ghl_note_adapter_turns_a_refusal_into_a_retryable_failure() -> None:
+    from src.lending.staged_intake.ghl_note import GhlDealNote
+    from src.lending.staged_intake.ports import LookupFailed
+    from src.lending.web_leads import DeliveryError
+
+    class Sink:
+        def __init__(self, error=None):
+            self.error, self.notes = error, []
+
+        def add_contact_note(self, contact_id, body):
+            if self.error:
+                raise self.error
+            self.notes.append((contact_id, body))
+
+    ok = Sink()
+    GhlDealNote(ok).post("c-1", "deal details")
+    assert ok.notes == [("c-1", "deal details")]
+    with pytest.raises(LookupFailed, match="note: HTTP 500"):
+        GhlDealNote(Sink(DeliveryError("note: HTTP 500"))).post("c-1", "deal details")

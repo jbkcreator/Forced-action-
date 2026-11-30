@@ -304,6 +304,13 @@ def test_stage2_answers_are_merged_into_the_lead(engine, client) -> None:
     answers = _answers(engine)
     assert answers["arv"] == 320000 and answers["purchase_price"] == 180000
     assert client.delivered == [101, 101]
+    assert {row["kind"]: row["status"] for row in _rows(engine, "intake_lookups")}["ghl_note"] == "pending"
+
+
+def test_a_saved_but_unsubmitted_stage2_queues_no_ghl_note(engine, client) -> None:
+    session = _hidden(_stage1(client).text, "session")
+    client.post("/api/lending/apply/stage2", data={"session": session, "action": "save", "purchase_price": "180000"})
+    assert "ghl_note" not in {row["kind"] for row in _rows(engine, "intake_lookups")}
 
 
 def test_a_bad_money_value_reshows_stage2(engine, client) -> None:

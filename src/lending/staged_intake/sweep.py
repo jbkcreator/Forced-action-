@@ -22,8 +22,11 @@ from sqlalchemy.orm import Session
 
 from config.lending_staged_intake import (
     DAILY_CAP,
+    GHL_NOTE_GIVE_UP_HOURS,
+    GHL_NOTE_WAIT_MINUTES,
     LOOKUP_BACKOFF_MINUTES,
     LOOKUP_CONTRACT,
+    LOOKUP_GHL_NOTE,
     LOOKUP_MAX_ATTEMPTS,
     LOOKUP_PARCEL,
     LOOKUP_READY,
@@ -35,8 +38,10 @@ from config.lending_staged_intake import (
     SUNBIZ_CACHE_DAYS,
     SWEEP_BATCH_SIZE,
 )
+from src.lending.staged_intake import service
 from src.lending.staged_intake.ports import (
     ContractReader,
+    DealNotePoster,
     LookupFailed,
     ParcelFacts,
     ParcelLookup,
@@ -57,10 +62,15 @@ class Ports:
     sunbiz: SunbizLookup
     parcel: Optional[ParcelLookup]  # None until ATTOM is configured: parcel lookups are skipped
     contract: ContractReader
+    ghl_note: Optional[DealNotePoster] = None  # None until GHL is configured: notes are skipped
 
 
 class _OverCap(Exception):
     """Today's paid-call cap is used up: wait for the next UTC day without counting an attempt."""
+
+
+class _NotYet(Exception):
+    """The lead is not in GHL yet: check again later without counting an attempt."""
 
 
 class _SkipLookup(Exception):
@@ -119,13 +129,19 @@ def _run_one(db: Session, lookup_id: int, claimed: Mapping[str, Any], answers: M
             result = _parcel(db, lookup_id, application_id, answers, ports.parcel if parcel_enabled else None, now)
         elif kind == LOOKUP_CONTRACT:
             result = _contract(db, lookup_id, application_id, claimed, ports.contract, now)
+        elif kind == LOOKUP_GHL_NOTE:
+            result = _ghl_note(db, application_id, ports.ghl_note, now)
         else:
             raise _SkipLookup(f"unknown lookup kind {kind}")
     except _SkipLookup as skip:
         _finish(db, lookup_id, LOOKUP_SKIPPED, {"reason": skip.reason}, now)
         return
     except _OverCap:
-        _release_until_tomorrow(db, lookup_id, now)
+        tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        _release_until(db, lookup_id, tomorrow, now)
+        return
+    except _NotYet:
+        _release_until(db, lookup_id, now + timedelta(minutes=GHL_NOTE_WAIT_MINUTES), now)
         return
     except Exception as exc:  # LookupFailed carries a safe short message; anything else is logged by class only
         reason = str(exc)[:200] if isinstance(exc, LookupFailed) else type(exc).__name__
@@ -187,6 +203,33 @@ def _contract(db: Session, lookup_id: int, application_id: int, claimed: Mapping
     return port.read(upload["stored_path"], upload["content_type"]).to_json()
 
 
+_NOTE_TARGET = text(
+    "SELECT w.ghl_contact_id, w.ghl_status, a.stage2_at < :give_up AS too_old FROM lending.intake_applications a "
+    "JOIN lending.web_leads w ON w.id = a.web_lead_id WHERE a.id = :app")
+
+
+def _ghl_note(db: Session, application_id: int, port: Optional[DealNotePoster], now: datetime) -> dict[str, Any]:
+    """Post the deal details on the lead's GHL contact once the lead is there (its contact id is stored)."""
+    if port is None:
+        raise _SkipLookup("GHL not configured")
+    target = db.execute(_NOTE_TARGET, {"app": application_id,
+                                       "give_up": now - timedelta(hours=GHL_NOTE_GIVE_UP_HOURS)}).mappings().first()
+    if target is None:
+        raise _SkipLookup("no lead")
+    if not target["ghl_contact_id"]:
+        if target["ghl_status"] == "excluded":
+            raise _SkipLookup("lead not sent to GHL")
+        if target["too_old"]:
+            raise _SkipLookup("lead never reached GHL")
+        raise _NotYet()
+    application = service.load(db, application_id)
+    if application is None:
+        raise _SkipLookup("application gone")
+    body = service.deal_note(application, service.lookup_results(db, application_id))
+    port.post(str(target["ghl_contact_id"]), body)
+    return {"posted_at": now.isoformat()}
+
+
 def _spend(db: Session, lookup_id: int, application_id: int, kind: str, now: datetime) -> None:
     """Record a paid call in the ledger toward today's cap, or raise ``_OverCap``. Committed before the call, so a
     crash mid-call still counts, and a replaced lookup row never hides a call already made."""
@@ -240,12 +283,11 @@ def _fail(db: Session, lookup_id: int, attempts: int, reason: str, now: datetime
                lookup_id, attempts, " (giving up)" if final else "", reason)
 
 
-def _release_until_tomorrow(db: Session, lookup_id: int, now: datetime) -> None:
-    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+def _release_until(db: Session, lookup_id: int, when: datetime, now: datetime) -> None:
     db.rollback()
     db.execute(text("UPDATE lending.intake_lookups SET status = 'pending', attempts = attempts - 1, claimed_at = NULL, "
                     "next_attempt_at = :next, updated_at = :now WHERE id = :id AND status = 'running' AND claimed_at = :now"),
-               {"next": tomorrow, "now": now, "id": lookup_id})
+               {"next": when, "now": now, "id": lookup_id})
     db.commit()
 
 

@@ -218,10 +218,14 @@ class GhlLeadSink:
                    json={"pipelineStageId": get_settings().lending_ghl_stage_new_lead, "status": "open"})
         return True
 
+    def add_contact_note(self, contact_id: str, body: str) -> None:
+        """One note on a contact; raises ``DeliveryError``."""
+        self._call("note", "POST", f"/contacts/{contact_id}/notes", json={"body": body})
+
     def _add_note(self, lead: Mapping[str, Any], contact_id: str) -> None:
         """Best effort: the consent evidence of record is the lending.web_leads row."""
         try:
-            self._call("note", "POST", f"/contacts/{contact_id}/notes", json={"body": _note(lead)})
+            self.add_contact_note(contact_id, _note(lead))
         except DeliveryError as exc:
             logger.warning("[lending-web] GHL note failed lead=%s: %s", lead["id"], exc)
 

@@ -136,7 +136,11 @@ RATE_LIMIT_WINDOW_SECONDS = 3600
 
 # Background lookups (D4, D7-D9): sweep retry schedule and daily spend caps.
 LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT = "sunbiz", "parcel", "contract"
-LOOKUP_KINDS = (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT)
+# Not a lookup but the same queue: the completed application's deal details posted as one note on the GHL contact.
+LOOKUP_GHL_NOTE = "ghl_note"
+LOOKUP_KINDS = (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT, LOOKUP_GHL_NOTE)
+GHL_NOTE_WAIT_MINUTES = 5  # the lead is not in GHL yet: check again after this, without using an attempt
+GHL_NOTE_GIVE_UP_HOURS = 72  # = the web-lead delivery's GHL_GIVE_UP_AFTER_HOURS
 LOOKUP_STATUSES = ("pending", "running", "ready", "failed", "skipped")
 LOOKUP_MAX_ATTEMPTS = 3
 LOOKUP_BACKOFF_MINUTES = (1, 5, 15)

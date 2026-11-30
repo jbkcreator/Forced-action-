@@ -15,13 +15,17 @@ import logging
 from typing import Any, Optional
 
 from config.lending_staged_intake import (LOOKUP_CONTRACT, LOOKUP_FAILED, LOOKUP_PARCEL, LOOKUP_PENDING, LOOKUP_READY,
-                                         LOOKUP_RUNNING, LOOKUP_SKIPPED, LOOKUP_SUNBIZ, Field)
+                                         LOOKUP_RUNNING, LOOKUP_SKIPPED, LOOKUP_SUNBIZ, LOOKUP_GHL_NOTE)
 from src.lending.db import lending_session
 from src.lending.staged_intake import service
 
 logger = logging.getLogger(__name__)
 
-_FALLBACK = {LOOKUP_SUNBIZ: "not checked", LOOKUP_PARCEL: "not available", LOOKUP_CONTRACT: "not read"}
+_FALLBACK = {LOOKUP_SUNBIZ: "not checked", LOOKUP_PARCEL: "not available", LOOKUP_CONTRACT: "not read",
+             LOOKUP_GHL_NOTE: "not posted"}
+
+
+_KINDS = (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT, LOOKUP_GHL_NOTE)
 
 
 def _lookup_line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
@@ -35,19 +39,8 @@ def _lookup_line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
     return f"{kind}: {json.dumps(result, default=str)}"
 
 
-def _answer(spec: Field, value: Any) -> str:
-    if spec.kind == "money" and isinstance(value, (int, float)):
-        return f"${int(value):,}"
-    if spec.kind == "select":
-        return dict(spec.options).get(value, str(value))
-    return str(value)
-
-
 def _deal_lines(application: service.Application) -> list[str]:
-    """The Stage 2 answers given so far, in form order; unanswered ones are left out."""
-    answers = application.answers
-    lines = [f"  {spec.label}: {_answer(spec, answers[spec.key])}"
-             for spec in service.stage2_fields(application.purpose) if answers.get(spec.key) not in (None, "")]
+    lines = [f"  {label}: {value}" for label, value in service.deal_details(application)]
     return ["deal details:", *lines] if lines else ["deal details: none yet"]
 
 
@@ -59,7 +52,7 @@ def render(application: service.Application, lookups: dict[str, dict[str, Any]])
         f"referred by: {application.partner_name or '-'} · LLC: {answers.get('llc_name') or '-'}",
     ]
     lines.extend(_deal_lines(application))
-    lines.extend(_lookup_line(kind, lookups.get(kind)) for kind in (LOOKUP_SUNBIZ, LOOKUP_PARCEL, LOOKUP_CONTRACT))
+    lines.extend(_lookup_line(kind, lookups.get(kind)) for kind in _KINDS)
     return "\n".join(lines)
 
 
