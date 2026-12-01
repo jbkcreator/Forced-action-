@@ -195,7 +195,9 @@ def _section(content: str) -> dict:
 
 
 def render_scorecard(card: Scorecard) -> list[dict]:
-    no_disclosure = sum(1 for c in card.calls if c.recorded and not c.disclosure_logged)
+    # Only BatchDialer reports whether the recording disclosure played; a GHL call carries no such flag.
+    no_disclosure = sum(1 for c in card.calls
+                        if c.call_source == CALL_SOURCE_BATCHDIALER and c.recorded and not c.disclosure_logged)
     lines = [
         f"*Dials*: {card.dials}" + (f" (BatchDialer campaigns {card.dials - card.ghl_dials} · GHL {card.ghl_dials})"
                                     if card.ghl_included else " (all dials in his campaigns)"),
@@ -205,7 +207,8 @@ def render_scorecard(card: Scorecard) -> list[dict]:
         f"*Booked* (GHL stage, all callers): {card.booked_stage if card.booked_available else 'not available'}"
         f" · he reported {card.booked_reported}",
         _quality_line(card),
-        f"Recorded calls with no disclosure reported by the dialer: {no_disclosure}",
+        f"Recorded calls with no disclosure reported by the dialer: {no_disclosure}"
+        + (" (BatchDialer calls; GHL does not report the disclosure)" if card.ghl_included else ""),
     ]
     if card.read_failed:
         lines.append(":warning: Some numbers could not be read; the zeros above may be wrong.")
