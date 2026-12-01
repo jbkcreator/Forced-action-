@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Optional
+from datetime import date
+from typing import Any, Mapping, Optional
 
 from config.lending_staged_intake import STANDING_ACTIVE, STANDING_INACTIVE, STANDING_NOT_FOUND
 from src.lending.staged_intake.ports import LookupFailed, SunbizResult
-from src.scrappers.sunbiz.parser import SunbizSnapshot
+from src.scrappers.sunbiz.parser import Member, SunbizSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,28 @@ def result_from_snapshot(snapshot: Optional[SunbizSnapshot]) -> SunbizResult:
         filing_date=snapshot.formation_date.isoformat() if snapshot.formation_date else None,
         officers=[{"name": person.name, "title": person.title or person.role} for person in people if person.name],
     )
+
+
+def entity_name(raw: Optional[str]) -> Optional[str]:
+    """A stored or scraped entity name without its leading entity type."""
+    return _entity_name(raw)
+
+
+def snapshot_from_jsonb(data: Mapping[str, Any]) -> SunbizSnapshot:
+    """A ``sunbiz_snapshots.raw_jsonb`` row (``SunbizSnapshot.to_jsonb``) back into the parser's snapshot."""
+    def members(rows: Any) -> list[Member]:
+        return [Member(name=row.get("name"), role=row.get("role"), title=row.get("title"))
+                for row in rows or [] if isinstance(row, Mapping)]
+
+    formed = data.get("formation_date")
+    try:
+        formation_date = date.fromisoformat(formed) if formed else None
+    except (TypeError, ValueError):
+        formation_date = None
+    return SunbizSnapshot(doc_number=data.get("doc_number"), name=data.get("name"),
+                          entity_status=data.get("entity_status"), formation_date=formation_date,
+                          managing_members=members(data.get("managing_members")),
+                          officers=members(data.get("officers")), status=data.get("status") or "parser_failed")
 
 
 async def _search(llc_name: str) -> Optional[SunbizSnapshot]:

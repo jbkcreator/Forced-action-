@@ -148,6 +148,8 @@ LOOKUP_STALE_MINUTES = 10
 SWEEP_BATCH_SIZE = 20
 DAILY_CAP = {LOOKUP_PARCEL: 100, LOOKUP_CONTRACT: 100}  # live calls per UTC day; the Sunbiz search is free
 SUNBIZ_CACHE_DAYS = 30
+# FA's own Sunbiz scrapes (public.sunbiz_snapshots) answer a lookup when this recent; older ones go to the live search
+SUNBIZ_SNAPSHOT_MAX_DAYS = 180
 PARCEL_CACHE_DAYS = 90
 
 LOOKUP_PENDING, LOOKUP_RUNNING, LOOKUP_READY, LOOKUP_FAILED, LOOKUP_SKIPPED = LOOKUP_STATUSES

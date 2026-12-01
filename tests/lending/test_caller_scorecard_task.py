@@ -50,14 +50,16 @@ def run(monkeypatch, tmp_path):
                             card=_card(_call("c1", recorded=True)), ops=[], unset=[], client=FakeClient(), built=0)
     monkeypatch.setattr(task, "get_settings", lambda: SimpleNamespace(
         lending_caller_scorecard_enabled=state.enabled, lending_david_channel=state.channel,
-        lending_david_bd_agent_id=state.agent, lending_slack_bot_token=state.token))
+        lending_david_bd_agent_id=state.agent, lending_slack_bot_token=state.token,
+        lending_david_ghl_user_id="57m9LlZrO1rV2A5cTKxI"))
 
     @contextmanager
     def session():
         yield None
 
-    def build(db, day, *, agent_id, as_of):
+    def build(db, day, *, agent_id, as_of, ghl_caller=""):
         state.built += 1
+        state.ghl_caller = ghl_caller
         if isinstance(state.card, Exception):
             raise state.card
         assert agent_id == state.agent
@@ -225,3 +227,19 @@ def test_more_than_20_calls_get_several_replies_and_a_retry_sends_only_the_missi
     assert run.go(TUE_3_00) == 0
     assert [len(r["blocks"]) for r in replies] == [20, 1] and {r["thread_ts"] for r in replies} == {"1.1"}
     assert run.built == 1
+
+
+
+@pytest.mark.parametrize("user_id, expected", [("", ""), ("not-a-known-user", "")])
+def test_an_unset_or_unknown_ghl_user_counts_no_ghl_calls(user_id, expected):
+    assert task._ghl_caller(user_id) == expected
+
+
+def test_davids_known_ghl_user_is_passed_by_name(monkeypatch):
+    monkeypatch.setattr(task, "ghl_caller_name", lambda user_id: "David Willis")
+    assert task._ghl_caller(" u-david ") == "David Willis"
+
+
+def test_the_task_counts_davids_ghl_calls_by_his_ghl_name(run):
+    assert run.go(TUE_2_10) == 0
+    assert run.ghl_caller == "David Willis"
