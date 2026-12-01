@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Next Deal Lending · Saved{% endblock %}
+{% block content %}
+<h1>Saved</h1>
+<p class="lead">Use this private link to finish within {{ days }} days. We'll ask for the last 4 digits of your mobile number.</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+<p class="hint">Bookmark or copy it now. {% if has_email %}We're also emailing it to you.{% endif %}</p>
+{% endblock %}
+{% block footer_name %}Next Deal Lending{% endblock %}

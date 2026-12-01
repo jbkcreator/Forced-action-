@@ -12,6 +12,7 @@ rate limited per IP and carries a honeypot field.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -83,7 +84,8 @@ def _form(token: str, partner: Partner, consent_text: str, *, values: Optional[d
           errors: Optional[list[str]] = None, status_code: int = 200) -> HTMLResponse:
     return _page("form.html", status_code=status_code, token=token, partner=partner, consent_text=consent_text,
                  values=values or {}, errors=errors or [], products=PRODUCT_LABELS, credit_bands=list(CREDIT_BANDS),
-                 timelines=TIMELINES, occupancy_question=PARTNER_QUESTION, max_uploads=MAX_UPLOADS, max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024))
+                 timelines=TIMELINES, occupancy_question=PARTNER_QUESTION, max_uploads=MAX_UPLOADS, max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024),
+                 buyer_links=get_settings().lending_staged_intake_enabled)
 
 
 def _not_configured() -> HTMLResponse:
@@ -191,10 +193,64 @@ def submit_file(
     return _page("received.html", token=token, file_id=file_id)
 
 
+def _buyer_page(token: str, *, values: Optional[dict[str, Any]] = None, errors: Optional[list[str]] = None,
+                link: Optional[str] = None, status_code: int = 200) -> HTMLResponse:
+    from config.lending_staged_intake import BUYER_LINK_DAYS
+
+    return _page("buyer_link.html", status_code=status_code, token=token, values=values or {}, errors=errors or [],
+                 link=link, days=BUYER_LINK_DAYS)
+
+
+@router.get("/{token}/buyer-link", response_class=HTMLResponse)
+def buyer_link_form(token: str, db: Session = Depends(get_lending_db)) -> HTMLResponse:
+    """R1 1.8: a wholesaler starts their buyer's application (staged intake) with the deal already filled in."""
+    if not get_settings().lending_staged_intake_enabled or partner_for_token(db, token) is None:
+        return _inactive()
+    return _buyer_page(token)
+
+
+@router.post("/{token}/buyer-link", response_class=HTMLResponse)
+def create_buyer_link(
+    token: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    property_address: str = Form(default=""),
+    purchase_price: str = Form(default=""),
+    contract: Optional[UploadFile] = File(default=None),
+    db: Session = Depends(get_lending_db),
+) -> HTMLResponse:
+    from src.lending.staged_intake import service as intake
+    from src.lending.staged_intake.uploads import InvalidUpload, alert_quarantined, validate_contract
+    from src.lending.staged_intake.web import form_errors, link_base, read_upload
+
+    enforce_or_429(request, RATE_LIMIT_SCOPE, RATE_LIMIT_PER_WINDOW, RATE_LIMIT_WINDOW_SECONDS)
+    partner = partner_for_token(db, token)
+    if not get_settings().lending_staged_intake_enabled or partner is None:
+        return _inactive()
+    values = {"property_address": property_address, "purchase_price": purchase_price}
+    try:
+        upload = validate_contract(read_upload(contract))
+        buyer_token, stored = intake.create_buyer_link(
+            db, partner.id, values, upload, upload_dir=get_settings().lending_intake_upload_dir,
+            now=datetime.now(timezone.utc))
+        db.commit()
+    except (intake.InvalidIntake, InvalidUpload) as error:
+        db.rollback()
+        return _buyer_page(token, values=values, errors=form_errors(error), status_code=400)
+    except Exception as error:
+        db.rollback()
+        logger.error("[partner-door] buyer link not created partner=%s (%s)", partner.id, type(error).__name__)
+        return _buyer_page(token, values=values, errors=["We could not create the link. Please try again."],
+                           status_code=500)
+    background_tasks.add_task(alert_quarantined, stored)
+    return _buyer_page(token, link=f"{link_base(request)}/api/lending/apply/r/{buyer_token}")
+
+
 @router.get("/{token}/status", response_class=HTMLResponse)
 def partner_status(token: str, db: Session = Depends(get_lending_db)) -> HTMLResponse:
     partner = partner_for_token(db, token)
     if partner is None:
         return _inactive()
     return _page("dashboard.html", token=token, partner=partner, files=partner_files(db, partner.id),
-                 products=PRODUCT_LABELS, status_labels=STATUS_LABELS)
+                 products=PRODUCT_LABELS, status_labels=STATUS_LABELS,
+                 buyer_links=get_settings().lending_staged_intake_enabled)

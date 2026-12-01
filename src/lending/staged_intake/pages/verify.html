@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_fields.html" import errors_box %}
+{% block title %}Next Deal Lending · Continue{% endblock %}
+{% block content %}
+<h1>Continue your application</h1>
+<p class="lead">For your privacy, enter the last 4 digits of the mobile number on your application.</p>
+{{ errors_box(errors) }}
+<form method="post" action="/api/lending/apply/resume/{{ token }}" data-lock>
+  <fieldset>
+    <label for="f-last4">Last 4 digits</label>
+    <input id="f-last4" name="last4" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="off">
+  </fieldset>
+  <div class="submit-bar"><button type="submit">Continue</button></div>
+</form>
+{% endblock %}
+{% block footer_name %}Next Deal Lending{% endblock %}

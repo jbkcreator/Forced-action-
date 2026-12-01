@@ -1,0 +1,62 @@
+{# One input per config Field (config.lending_staged_intake). values = stored answers, suggested = contract readings. #}
+{% macro field_input(spec, values, suggested={}) -%}
+  {%- set raw = values.get(spec.key) -%}
+  {%- set from_contract = raw is none and spec.key in suggested -%}
+  {%- set value = suggested[spec.key] if from_contract else raw -%}
+  <div class="field"{% if spec.refi_kind %} data-refi-kind="{{ spec.refi_kind }}"{% endif %}>
+  <label for="f-{{ spec.key }}">{{ spec.label }}{% if from_contract %} <span class="hint">· From your contract, please check</span>{% endif %}</label>
+  {%- if spec.kind == "select" %}
+  <select id="f-{{ spec.key }}" name="{{ spec.key }}"{% if spec.required %} required{% endif %}>
+    <option value="">Choose…</option>
+    {% for option, label in spec.options %}<option value="{{ option }}"{% if value == option %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  {%- elif spec.kind == "textarea" %}
+  <textarea id="f-{{ spec.key }}" name="{{ spec.key }}" maxlength="2000">{{ value or "" }}</textarea>
+  {%- elif spec.kind == "money" %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ value | money }}" class="money" inputmode="numeric" placeholder="$"{% if spec.required %} required{% endif %}>
+  {%- elif spec.kind == "int" %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ '' if value is none else value }}" type="number" min="0" inputmode="numeric">
+  {%- else %}
+  <input id="f-{{ spec.key }}" name="{{ spec.key }}" value="{{ value or '' }}"{% if spec.kind == "email" %} type="email" autocomplete="email"{% elif spec.kind == "tel" %} type="tel" inputmode="tel" autocomplete="tel"{% else %} autocomplete="off"{% endif %}{% if spec.required %} required{% endif %}>
+  {%- endif %}
+  {%- if spec.hint %}<div class="hint">{{ spec.hint }}</div>{% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro errors_box(errors) -%}
+{% if errors %}<div class="errors" role="alert">{% for error in errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
+{%- endmacro %}
+
+{% macro money_script() -%}
+<script>
+(function () {
+  // "250k" -> $250,000, "1.5m" -> $1,500,000, plain digits get commas. Runs when the borrower leaves the field, so a
+  // suffix is never cut off while typing; anything else is left for the server to check and explain.
+  var format = function (input) {
+    var raw = input.value.replace(/[$,\s]/g, "").toLowerCase();
+    var m = raw.match(/^(\d+(?:\.\d+)?)([km]?)$/);
+    if (!m) { return; }
+    var amount = Math.round(parseFloat(m[1]) * (m[2] === "k" ? 1000 : m[2] === "m" ? 1000000 : 1));
+    input.value = amount > 0 ? "$" + amount.toLocaleString("en-US") : "";
+  };
+  document.querySelectorAll("input.money").forEach(function (input) {
+    input.addEventListener("blur", function () { format(input); });
+  });
+  // A refinance shows rent for a finished rental and the remaining budget for a project in progress.
+  var refi = document.getElementById("f-refi_kind");
+  var showRefi = function () {
+    document.querySelectorAll("[data-refi-kind]").forEach(function (box) {
+      box.style.display = !refi.value || box.getAttribute("data-refi-kind") === refi.value ? "" : "none";
+    });
+  };
+  if (refi) { showRefi(); refi.addEventListener("change", showRefi); }
+  document.querySelectorAll("form[data-lock]").forEach(function (form) {
+    form.addEventListener("submit", function () {
+      setTimeout(function () {
+        form.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = true; });
+      }, 0);
+    });
+  });
+})();
+</script>
+{%- endmacro %}

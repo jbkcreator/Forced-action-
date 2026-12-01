@@ -218,10 +218,36 @@ class GhlLeadSink:
                    json={"pipelineStageId": get_settings().lending_ghl_stage_new_lead, "status": "open"})
         return True
 
+    def add_contact_note(self, contact_id: str, body: str) -> None:
+        """One note on a contact; raises ``DeliveryError``."""
+        self._call("note", "POST", f"/contacts/{contact_id}/notes", json={"body": body})
+
+    def contact_note_bodies(self, contact_id: str) -> list[str]:
+        """The text of every note on a contact; raises ``DeliveryError``."""
+        data = self._call("notes read", "GET", f"/contacts/{contact_id}/notes")
+        return [str(note.get("body") or "") for note in (data.get("notes") or [])]
+
+    def add_contact_note_once(self, contact_id: str, body: str) -> None:
+        """One note, sent exactly once: the shared client replays a timed-out request, and GHL's create-note has no
+        idempotency key, so a replay could add the note twice. A timeout raises ``DeliveryError``."""
+        import requests
+
+        from src.services import ghl_webhook
+
+        try:
+            response = requests.request("POST", f"{ghl_webhook._GHL_BASE}/contacts/{contact_id}/notes",
+                                        headers=ghl_headers(self._account.api_key), json={"body": body},
+                                        timeout=ghl_webhook._DEFAULT_TIMEOUT)
+        except requests.RequestException as exc:
+            raise DeliveryError(f"note: {type(exc).__name__}") from exc
+        if response.status_code >= 400:
+            raise DeliveryError(f"note: HTTP {response.status_code}",
+                                config_error=response.status_code in GHL_CONFIG_ERROR_STATUS_CODES)
+
     def _add_note(self, lead: Mapping[str, Any], contact_id: str) -> None:
         """Best effort: the consent evidence of record is the lending.web_leads row."""
         try:
-            self._call("note", "POST", f"/contacts/{contact_id}/notes", json={"body": _note(lead)})
+            self.add_contact_note(contact_id, _note(lead))
         except DeliveryError as exc:
             logger.warning("[lending-web] GHL note failed lead=%s: %s", lead["id"], exc)
 

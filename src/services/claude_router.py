@@ -88,6 +88,8 @@ _TASK_ROUTING: dict[str, str] = {
     "fa_max_voice_disposition": "sonnet",
     # Lending caller-call field extraction from the transcript
     "lending_call_extraction": "sonnet",
+    # R1 1.8: address / purchase price / earnest money read from an uploaded purchase contract (PDF or photo)
+    "lending_contract_extraction": "sonnet",
     # Opus — explicit override, edge cases only
     "edge_case": "opus",
 }

@@ -1,0 +1,62 @@
+{
+  "_note": "Recorded ATTOM /property/expandedprofile response, 30 Nov 2026 trial call, 315 E Kennedy Blvd Tampa (City Hall, public, tax-exempt). Trimmed to the sections the adapter reads; owner/mailing/sale sections removed.",
+  "status": {
+    "version": "1.0.0",
+    "code": 0,
+    "msg": "SuccessWithResult",
+    "total": 1
+  },
+  "property": [
+    {
+      "address": {
+        "country": "US",
+        "countrySubd": "FL",
+        "line1": "315 E KENNEDY BLVD",
+        "line2": "TAMPA, FL 33602",
+        "locality": "TAMPA",
+        "matchCode": "ExaStr",
+        "oneLine": "315 E KENNEDY BLVD, TAMPA, FL 33602",
+        "postal1": "33602",
+        "postal2": "5211",
+        "stateFips": "12",
+        "situsHouseNumber": "315",
+        "situsDirection": "E",
+        "situsStreetName": "KENNEDY",
+        "situsAddressSuffix": "BLVD"
+      },
+      "summary": {
+        "absenteeInd": "ABSENTEE(MAIL AND SITUS NOT =)",
+        "propClass": "Exempt",
+        "propSubType": "PUBLIC WORKS",
+        "propType": "MUNICIPAL PROPERTY",
+        "propertyType": "CITY, MUNICIPAL, TOWN, VILLAGE OWNED (EXEMPT)",
+        "yearBuilt": 1922,
+        "propLandUse": "MUNICIPAL PROPERTY",
+        "propIndicator": 90,
+        "legal1": "TAMPA GENERAL MAP OF 1853 LOTS 1 2 3 AND 4 BLOCK 76"
+      },
+      "lot": {
+        "depth": 210.0,
+        "frontage": 210.0,
+        "lotNum": "1",
+        "lotSize2": 44582.0,
+        "zoningType": "PUBLIC WORKS",
+        "siteZoningIdent": "CBD-1"
+      },
+      "assessment": {
+        "assessed": {
+          "assdTtlValue": 21550210.0
+        },
+        "market": {
+          "mktImprValue": 15630656.0,
+          "mktLandValue": 5997600.0,
+          "mktTtlValue": 21628256.0
+        },
+        "tax": {
+          "exemption": {},
+          "exemptiontype": {}
+        }
+      }
+    }
+  ]
+}

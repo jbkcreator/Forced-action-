@@ -34,6 +34,34 @@ location = /api/lending/lendingflow {
     access_log off;
 }
 
+# Staged intake (R1 1.8): Stage 1 takes a purchase contract up to 15 MB (config/lending_staged_intake
+# .MAX_CONTRACT_BYTES), so the body limit sits just above it; nginx's default is 1 MB. Resume (/apply/resume/<token>)
+# and buyer (/apply/r/<token>) links carry tokens in the path: no access log here (the app log redacts them).
+location /api/lending/apply {
+    proxy_pass http://127.0.0.1:8010;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 60s;
+    client_max_body_size 16m;
+    access_log off;
+}
+
+# Partner Door (/partners/<token>, incl. the 1.8 buyer-link page): the token is in the path, so no access log. The
+# deal form takes up to MAX_UPLOADS (5) files of 10 MB each (config/lending_partners) and the buyer-link form one
+# contract up to 15 MB, so the limit covers 50 MB plus the multipart form.
+location /api/lending/partners/ {
+    proxy_pass http://127.0.0.1:8010;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+    client_max_body_size 52m;
+    access_log off;
+}
+
 # Website lead form (POST /api/lending/web-leads).
 location /api/lending/ {
     proxy_pass http://127.0.0.1:8010;

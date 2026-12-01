@@ -82,13 +82,16 @@ def _normalize(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 async def _scrape_entity_detail(
-    page, company_name: str
+    page, company_name: str, *, raise_on_detail_error: bool = False
 ) -> Tuple[Optional[str], Optional[SunbizSnapshot]]:
     """
     Search Sunbiz for company_name and return (raw_html, parsed_snapshot).
 
     Returns (None, None) when no exact name match exists in the result table —
     caller should mark owner.sunbiz_status='not_found' (no snapshot written).
+    A detail page that fails to load also returns (None, None), unless
+    ``raise_on_detail_error`` (the staged intake: a timeout must be retried,
+    never cached as "not found").
     Returns (html, snapshot) on detail-page hit; snapshot.status reflects parser
     outcome ('ok' / 'partial' / 'parser_failed'). On Playwright exception during
     search nav, raises — caller handles AI fallback.
@@ -125,6 +128,8 @@ async def _scrape_entity_detail(
         await page.goto(detail_url, wait_until="domcontentloaded", timeout=20000)
     except Exception as e:
         logger.debug(f"[Sunbiz] Detail page load failed: {e}")
+        if raise_on_detail_error:
+            raise
         return None, None
 
     html = await page.content()
