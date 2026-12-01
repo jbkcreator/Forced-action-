@@ -17,8 +17,13 @@ class GhlDealNote:
         self._sink = sink
 
     def post(self, contact_id: str, body: str) -> None:
+        """The note's first line names the application: when a note with that line is already on the contact (an
+        earlier attempt that GHL saved but whose answer was lost), nothing is posted again."""
+        marker = body.split("\n", 1)[0]
         try:
-            self._sink.add_contact_note(contact_id, body)
+            if any(note.startswith(marker) for note in self._sink.contact_note_bodies(contact_id)):
+                return
+            self._sink.add_contact_note_once(contact_id, body)
         except DeliveryError as exc:
             raise LookupFailed(str(exc)[:200]) from None
 

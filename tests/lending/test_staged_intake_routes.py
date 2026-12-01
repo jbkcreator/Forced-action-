@@ -495,3 +495,57 @@ def test_money_fields_keep_a_typed_suffix_until_the_borrower_leaves_the_field(cl
     page = _stage1(client).text
     assert 'addEventListener("blur"' in page and '"k" ? 1000' in page
     assert 'addEventListener("input", function () { format' not in page
+
+
+# -- review round 3 ---------------------------------------------------------------------------------
+
+def test_a_second_property_under_the_same_lead_never_fills_the_leads_details(engine, client, monkeypatch) -> None:
+    writer = FakeLeadWriter(duplicate=True)
+    monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
+    first = _hidden(_stage1(client).text, "session")
+    second = _hidden(_stage1(client, {**STAGE1, "property_address": "9 Other Rd, Tampa, FL 33602"}).text, "session")
+    client.post("/api/lending/apply/stage2", data={"session": second, "action": "submit", "loan_amount": "900000"})
+    assert writer.merged == []  # the second property's figures stay on its application and its own GHL note
+    assert "ghl_note" in {row["kind"] for row in _rows(engine, "intake_lookups") if row["application_id"] == 2}
+    client.post("/api/lending/apply/stage2", data={"session": first, "action": "submit", "loan_amount": "250000"})
+    assert [lead_id for lead_id, _ in writer.merged] == [101]
+
+
+def test_a_save_after_a_concurrent_submit_writes_nothing(engine, client) -> None:
+    session = _hidden(_stage1(client).text, "session")
+    with Session(engine) as db:
+        stale = service.application_for_session(db, session, datetime.now(timezone.utc))
+    client.post("/api/lending/apply/stage2", data={"session": session, "action": "submit", "purchase_price": "180000"})
+    with Session(engine) as db, pytest.raises(service.ApplicationClosed):
+        service.save_stage2(db, stale, {"purchase_price": "1"}, service.SAVE, writer=client.writer,
+                            now=datetime.now(timezone.utc))
+    assert _answers(engine)["purchase_price"] == 180000 and _rows(engine, "intake_tokens")[-1]["purpose"] != "resume"
+
+
+def test_the_partner_door_pages_link_to_the_buyer_link_form(engine, client) -> None:
+    _, token = _partner(engine)
+    assert f'href="/api/lending/partners/{token}/buyer-link"' in client.get(f"/api/lending/partners/{token}").text
+    template = (lending_partner_router._PAGES_DIR / "dashboard.html").read_text(encoding="utf-8")
+    assert "/buyer-link" in template and "buyer_links" in template
+
+
+def test_an_owner_occupied_buyer_stops_the_wholesalers_queued_contract(engine, client) -> None:
+    token = _buyer_link(client, engine, files={"contract": ("contract.pdf", io.BytesIO(PDF), "application/pdf")})
+    _stage1(client, {**STAGE1, "buyer_token": token, "occupancy": "yes"})
+    contract = [row for row in _rows(engine, "intake_lookups") if row["kind"] == "contract"][0]
+    assert contract["status"] == "skipped" and json.loads(contract["result"]) == {"reason": "application excluded"}
+
+
+def test_save_and_check_skip_the_browsers_required_check(client) -> None:
+    page = _stage1(client, {**STAGE1, "purpose": "refi"}).text
+    assert 'value="save" class="secondary" formnovalidate' in page
+
+
+def test_a_contract_that_could_not_be_read_asks_for_the_details(engine, client) -> None:
+    session = _hidden(_stage1(client, files={"contract": ("c.pdf", io.BytesIO(PDF), "application/pdf")}).text,
+                      "session")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE lending.intake_lookups SET status = 'failed', attempts = 3, next_attempt_at = NULL "
+                          "WHERE kind = 'contract'"))
+    page = client.post("/api/lending/apply/stage2", data={"session": session, "action": "refresh"}).text
+    assert "We couldn't read your contract" in page and "Check my contract" not in page

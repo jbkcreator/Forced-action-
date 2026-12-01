@@ -249,22 +249,69 @@ def test_the_partner_door_token_is_redacted_from_the_access_log() -> None:
     assert "On7Fhw-Nup_byeH" not in redact_upload_tokens(line) and "/buyer-link" in redact_upload_tokens(line)
 
 
-def test_the_ghl_note_adapter_turns_a_refusal_into_a_retryable_failure() -> None:
+def test_the_ghl_note_adapter_posts_once_and_never_twice() -> None:
     from src.lending.staged_intake.ghl_note import GhlDealNote
     from src.lending.staged_intake.ports import LookupFailed
     from src.lending.web_leads import DeliveryError
 
     class Sink:
-        def __init__(self, error=None):
-            self.error, self.notes = error, []
+        def __init__(self, notes=(), error=None):
+            self.notes, self.error = list(notes), error
 
-        def add_contact_note(self, contact_id, body):
+        def contact_note_bodies(self, contact_id):
+            return list(self.notes)
+
+        def add_contact_note_once(self, contact_id, body):
             if self.error:
                 raise self.error
-            self.notes.append((contact_id, body))
+            self.notes.append(body)
 
-    ok = Sink()
-    GhlDealNote(ok).post("c-1", "deal details")
-    assert ok.notes == [("c-1", "deal details")]
+    sink = Sink(["Website form submitted 2026-12-01."])
+    body = "Online application 7: deal details from the borrower.\nPurchase price: $180,000"
+    GhlDealNote(sink).post("c-1", body)
+    GhlDealNote(sink).post("c-1", body)  # a retry after GHL saved the first one: already there, not posted again
+    assert sink.notes.count(body) == 1
     with pytest.raises(LookupFailed, match="note: HTTP 500"):
-        GhlDealNote(Sink(DeliveryError("note: HTTP 500"))).post("c-1", "deal details")
+        GhlDealNote(Sink(error=DeliveryError("note: HTTP 500"))).post("c-1", body)
+
+
+def test_a_sunbiz_detail_page_that_fails_to_load_is_an_error_for_the_intake() -> None:
+    import asyncio
+
+    from src.scrappers.sunbiz.sunbiz_engine import _scrape_entity_detail
+
+    class Link:
+        async def inner_text(self):
+            return "OAK HOLDINGS LLC"
+
+        async def get_attribute(self, name):
+            return "/Inquiry/CorporationSearch/SearchResultDetail?x=1"
+
+    class Row:
+        async def query_selector(self, selector):
+            return Link()
+
+    class Page:
+        def __init__(self):
+            self.visits = 0
+
+        async def goto(self, url, **kwargs):
+            self.visits += 1
+            if self.visits == 2:
+                raise TimeoutError("detail page timed out")
+
+        async def fill(self, *a):
+            return None
+
+        async def click(self, *a):
+            return None
+
+        async def wait_for_selector(self, *a, **k):
+            return None
+
+        async def query_selector_all(self, selector):
+            return [Row()]
+
+    assert asyncio.run(_scrape_entity_detail(Page(), "OAK HOLDINGS LLC")) == (None, None)  # other callers: unchanged
+    with pytest.raises(TimeoutError):
+        asyncio.run(_scrape_entity_detail(Page(), "OAK HOLDINGS LLC", raise_on_detail_error=True))

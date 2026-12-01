@@ -21,6 +21,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from config.lending_staged_intake import (
+    APPLICATION_STAGES,
     DAILY_CAP,
     GHL_NOTE_GIVE_UP_HOURS,
     GHL_NOTE_WAIT_MINUTES,
@@ -93,8 +94,11 @@ _CLAIM_BATCH = text(
     f"UPDATE lending.intake_lookups SET status = 'running', attempts = attempts + 1, claimed_at = :now, "
     f"updated_at = :now WHERE id IN (SELECT id FROM lending.intake_lookups WHERE {_ELIGIBLE} "
     f"ORDER BY updated_at, id LIMIT :limit) AND {_ELIGIBLE} RETURNING id, application_id, kind, attempts, result")
-_ANSWERS = text("SELECT id, answers FROM lending.intake_applications WHERE id IN :ids").bindparams(
+_ANSWERS = text("SELECT id, answers, stage FROM lending.intake_applications WHERE id IN :ids").bindparams(
     bindparam("ids", expanding=True))
+
+
+EXCLUDED_STAGE = APPLICATION_STAGES[-1]
 
 
 def _window(now: datetime) -> dict[str, Any]:
@@ -111,18 +115,21 @@ def run_sweep(db: Session, *, ports: Ports, now: Optional[datetime] = None, parc
     if not claimed:
         return 0
     application_ids = sorted({int(row["application_id"]) for row in claimed})
-    answers = {int(row["id"]): json.loads(row["answers"] or "{}")
-               for row in db.execute(_ANSWERS, {"ids": application_ids}).mappings()}
+    applications = db.execute(_ANSWERS, {"ids": application_ids}).mappings().all()
+    answers = {int(row["id"]): json.loads(row["answers"] or "{}") for row in applications}
+    excluded = {int(row["id"]) for row in applications if row["stage"] == EXCLUDED_STAGE}
     for row in sorted(claimed, key=lambda r: int(r["id"])):
         _run_one(db, int(row["id"]), row, answers.get(int(row["application_id"]), {}), ports=ports, now=now,
-                 parcel_enabled=parcel_enabled, post=post)
+                 parcel_enabled=parcel_enabled, post=post, excluded=int(row["application_id"]) in excluded)
     return len(claimed)
 
 
 def _run_one(db: Session, lookup_id: int, claimed: Mapping[str, Any], answers: Mapping[str, Any], *, ports: Ports,
-             now: datetime, parcel_enabled: bool, post: Callable[[str], Any]) -> None:
+             now: datetime, parcel_enabled: bool, post: Callable[[str], Any], excluded: bool = False) -> None:
     application_id, kind = int(claimed["application_id"]), claimed["kind"]
     try:
+        if excluded:  # stopped at Stage 1 (owner-occupied): no paid call, no note
+            raise _SkipLookup("application excluded")
         if kind == LOOKUP_SUNBIZ:
             result = _sunbiz(db, answers, ports.sunbiz, now)
         elif kind == LOOKUP_PARCEL:

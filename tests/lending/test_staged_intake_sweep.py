@@ -334,3 +334,14 @@ def test_without_ghl_configured_the_note_is_skipped(engine, ports) -> None:
     _completed(engine)
     _run(engine, ports)
     assert _lookups(engine)["ghl_note"]["result"] == {"reason": "GHL not configured"}
+
+
+def test_an_excluded_application_runs_no_lookup(engine, ports) -> None:
+    app_id = _application(engine, kinds=("contract", "sunbiz"))
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE lending.intake_applications SET stage = 'excluded' WHERE id = :id"), {"id": app_id})
+    _run(engine, ports)
+    lookups = _lookups(engine, app_id)
+    assert ports.contract.calls == [] and ports.sunbiz.calls == []
+    assert {kind: row["result"] for kind, row in lookups.items()} == {
+        "contract": {"reason": "application excluded"}, "sunbiz": {"reason": "application excluded"}}

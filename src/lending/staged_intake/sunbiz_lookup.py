@@ -60,7 +60,8 @@ async def _search(llc_name: str) -> Optional[SunbizSnapshot]:
                 await apply_stealth_to_page(page)
             except (ModuleNotFoundError, ImportError):
                 pass
-            _html, snapshot = await _scrape_entity_detail(page, _clean_search_name(llc_name))
+            _html, snapshot = await _scrape_entity_detail(page, _clean_search_name(llc_name),
+                                                          raise_on_detail_error=True)
             return snapshot
         finally:
             await browser.close()

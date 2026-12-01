@@ -34,7 +34,7 @@ def _lookup_line(kind: str, lookup: Optional[dict[str, Any]]) -> str:
     status, result = lookup["status"], lookup["result"] or {}
     if status != LOOKUP_READY:
         detail = f" ({result['reason']})" if status == LOOKUP_SKIPPED and "reason" in result else ""
-        pending = status in {LOOKUP_PENDING, LOOKUP_RUNNING} or (status == LOOKUP_FAILED and "upload_id" in result)
+        pending = status in {LOOKUP_PENDING, LOOKUP_RUNNING} or bool(lookup.get("retrying"))
         return f"{kind}: {'in progress' if pending else _FALLBACK[kind]}{detail}"
     return f"{kind}: {json.dumps(result, default=str)}"
 

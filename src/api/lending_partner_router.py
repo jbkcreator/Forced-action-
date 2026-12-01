@@ -84,7 +84,8 @@ def _form(token: str, partner: Partner, consent_text: str, *, values: Optional[d
           errors: Optional[list[str]] = None, status_code: int = 200) -> HTMLResponse:
     return _page("form.html", status_code=status_code, token=token, partner=partner, consent_text=consent_text,
                  values=values or {}, errors=errors or [], products=PRODUCT_LABELS, credit_bands=list(CREDIT_BANDS),
-                 timelines=TIMELINES, occupancy_question=PARTNER_QUESTION, max_uploads=MAX_UPLOADS, max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024))
+                 timelines=TIMELINES, occupancy_question=PARTNER_QUESTION, max_uploads=MAX_UPLOADS, max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024),
+                 buyer_links=get_settings().lending_staged_intake_enabled)
 
 
 def _not_configured() -> HTMLResponse:
@@ -251,4 +252,5 @@ def partner_status(token: str, db: Session = Depends(get_lending_db)) -> HTMLRes
     if partner is None:
         return _inactive()
     return _page("dashboard.html", token=token, partner=partner, files=partner_files(db, partner.id),
-                 products=PRODUCT_LABELS, status_labels=STATUS_LABELS)
+                 products=PRODUCT_LABELS, status_labels=STATUS_LABELS,
+                 buyer_links=get_settings().lending_staged_intake_enabled)

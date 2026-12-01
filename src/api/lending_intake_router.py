@@ -149,13 +149,15 @@ def _stage2_page(db: Session, application: service.Application, session_token: s
                  values: Optional[dict[str, Any]] = None, errors: Optional[list[str]] = None, fresh: bool = False,
                  status_code: int = 200) -> HTMLResponse:
     lookups = service.lookup_results(db, application.id)
-    contract = lookups.get(LOOKUP_CONTRACT, {}).get("status")
+    reading = lookups.get(LOOKUP_CONTRACT, {})
+    contract = reading.get("status")
     return page("stage2.html", status_code=status_code, fields=service.stage2_fields(application.purpose),
                 values=values if values is not None else application.answers, errors=errors or [],
                 suggested=service.suggestions(db, application), session=session_token, fresh=fresh,
                 purpose_label=PURPOSES.get(application.purpose or "", "Your loan"),
                 contract_address=service.contract_address_note(db, application),
-                contract_pending=contract in {LOOKUP_PENDING, LOOKUP_RUNNING, LOOKUP_FAILED})
+                contract_pending=contract in {LOOKUP_PENDING, LOOKUP_RUNNING} or bool(reading.get("retrying")),
+                contract_failed=contract == LOOKUP_FAILED and not reading.get("retrying"))
 
 
 # --------------------------------------------------------------------------- Stage 1
@@ -258,6 +260,9 @@ def submit_stage2(request: Request, background_tasks: BackgroundTasks,
         db.rollback()
         return _stage2_page(db, application, session_token, values={**application.answers, **form},
                             errors=exc.errors, status_code=400)
+    except service.ApplicationClosed:
+        db.rollback()  # submitted meanwhile (another tab): nothing written, no resume link issued
+        return _gone()
     except Exception as exc:
         db.rollback()
         logger.error("[staged-intake] stage 2 of application %s not saved (%s)", application.id, type(exc).__name__)

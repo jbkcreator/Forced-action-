@@ -240,12 +240,23 @@ def load(db: Session, application_id: int) -> Optional[Application]:
                        row["partner"], row["web_lead_id"], consents, row["loan_type"], bool(row["will_contact"]))
 
 
+class ApplicationClosed(LookupError):
+    """The application left the stage this write expected (e.g. submitted from another tab): nothing was written."""
+
+
 def _write_answers(db: Session, application_id: int, answers: Mapping[str, Any], consents: Consents, now: datetime,
-                   **columns: Any) -> None:
+                   *, expect_stage: Optional[str] = None, **columns: Any) -> None:
+    """Store the answers. With ``expect_stage`` the row is written only while it is still in that stage (checked in
+    the UPDATE itself, so a concurrent submit cannot be overwritten); otherwise ``ApplicationClosed``."""
     stored = {**answers, "_consents": consents.__dict__}
     sets = "".join(f", {name} = :{name}" for name in columns)
-    db.execute(text(f"UPDATE lending.intake_applications SET answers = :answers, updated_at = :now{sets} WHERE id = :id"),
-               {"answers": json.dumps(stored), "now": now, "id": application_id, **columns})
+    guard = " AND stage = :expect_stage" if expect_stage is not None else ""
+    written = db.execute(
+        text(f"UPDATE lending.intake_applications SET answers = :answers, updated_at = :now{sets} WHERE id = :id{guard}"),
+        {"answers": json.dumps(stored), "now": now, "id": application_id, "expect_stage": expect_stage, **columns},
+    ).rowcount
+    if expect_stage is not None and written != 1:
+        raise ApplicationClosed(application_id)
 
 
 def _insert_application(db: Session, *, stage: str, answers: Mapping[str, Any], partner_id: Optional[int],
@@ -459,6 +470,10 @@ def submit_stage1(db: Session, answers: Mapping[str, Any], occupancy: str, conse
                    purpose=merged.get("purpose"), web_lead_id=lead.lead_id, will_contact=will_contact,
                    stage1_at=now)
     if excluded:
+        # A buyer link may already have queued the wholesaler's contract: nothing runs for a stopped application.
+        db.execute(text("UPDATE lending.intake_lookups SET status = 'skipped', result = :reason, next_attempt_at = NULL, "
+                        "updated_at = :now WHERE application_id = :app AND status IN ('pending', 'failed')"),
+                   {"reason": json.dumps({"reason": "application excluded"}), "now": now, "app": application_id})
         logger.info("[staged-intake] stage 1 in: application %s lead %s owner-occupied, stopped", application_id,
                     lead.lead_id)
         return Stage1Result(application_id, lead, None, None)
@@ -496,17 +511,36 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     if submit:
         loan_type = loan_type_of(application.purpose, answers.get("refi_kind"))
         columns.update(stage=STAGE2, stage2_at=now, loan_type=loan_type.value if loan_type else None)
-    _write_answers(db, application.id, answers, application.consents, now, **columns)
+    _write_answers(db, application.id, answers, application.consents, now, expect_stage=STAGE1, **columns)
     deliver = False
     if submit and application.web_lead_id is not None:
-        data = _web_lead_input(answers, UNKNOWN, application.consents)
-        deliver = writer.merge(db, application.web_lead_id, data)
+        if _owns_lead_details(db, application.id, application.web_lead_id, answers.get("property_address")):
+            data = _web_lead_input(answers, UNKNOWN, application.consents)
+            deliver = writer.merge(db, application.web_lead_id, data)
+        else:
+            logger.info("[staged-intake] stage 2 in: application %s is for another property than lead %s's first "
+                        "application: its details go in its own GHL note only", application.id, application.web_lead_id)
         queue_lookup(db, application.id, LOOKUP_GHL_NOTE, now)  # the full deal details reach GHL as one note
         logger.info("[staged-intake] stage 2 in: application %s details_added=%s", application.id, deliver)
     updated = load(db, application.id)
     if updated is None:
         raise LookupError(f"intake application {application.id} vanished mid-save")
     return Stage2Result(updated, deliver)
+
+
+def _address_key(address: Optional[str]) -> str:
+    return re.sub(r"[^a-z0-9]", "", (address or "").lower())
+
+
+def _owns_lead_details(db: Session, application_id: int, lead_id: int, address: Optional[str]) -> bool:
+    """Stage 2 fills the shared lead's blanks only for the lead's first application, or a later one for the same
+    property: two properties under one phone (one lead, inside the dedup window) never mix their figures."""
+    first = db.execute(text("SELECT id, answers FROM lending.intake_applications WHERE web_lead_id = :lead "
+                            "ORDER BY id LIMIT 1"), {"lead": lead_id}).mappings().first()
+    if first is None or int(first["id"]) == application_id:
+        return True
+    first_address = json.loads(first["answers"] or "{}").get("property_address")
+    return _address_key(first_address) == _address_key(address)
 
 
 def _contract_reading(db: Session, application_id: int) -> Optional[ContractReading]:
@@ -580,7 +614,9 @@ def deal_note(application: Application, lookups: Mapping[str, Mapping[str, Any]]
 
 def lookup_results(db: Session, application_id: int) -> dict[str, dict[str, Any]]:
     """Each lookup's status and result, for the confirmation page and the admin view."""
-    rows = db.execute(text("SELECT kind, status, result FROM lending.intake_lookups WHERE application_id = :app"),
-                      {"app": application_id}).mappings().all()
-    return {row["kind"]: {"status": row["status"], "result": json.loads(row["result"]) if row["result"] else None}
+    rows = db.execute(text("SELECT kind, status, result, next_attempt_at FROM lending.intake_lookups "
+                           "WHERE application_id = :app"), {"app": application_id}).mappings().all()
+    # "retrying": a failed lookup with another attempt scheduled; a failed one without is final
+    return {row["kind"]: {"status": row["status"], "result": json.loads(row["result"]) if row["result"] else None,
+                          "retrying": row["status"] == "failed" and row["next_attempt_at"] is not None}
             for row in rows}
