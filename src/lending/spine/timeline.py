@@ -3,7 +3,7 @@ forbids a view on ``call_dispositions``, and the live GHL and Instantly history 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Sequence
 
 from sqlalchemy.orm import Session
@@ -46,7 +46,10 @@ def merge_touches(local: Iterable[Touch], keys: ContactKeys, *, remote: Sequence
             unavailable.append(source.system)
             continue
         for touch in found:  # the provider's record wins, except a call: the local row has the disposition
-            if not (touch.ref.startswith("call:") and touch.ref in by_ref):
+            local = by_ref.get(touch.ref) if touch.ref.startswith("call:") else None
+            if local is None:
                 by_ref[touch.ref] = touch
+            elif local.outcome is None and touch.outcome:  # no disposition recorded: keep the provider's status
+                by_ref[touch.ref] = replace(local, outcome=touch.outcome)
     ordered = sorted(by_ref.values(), key=_newest_first)
     return Timeline(touches=tuple(ordered[:limit]), unavailable=tuple(unavailable))

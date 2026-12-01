@@ -21,6 +21,8 @@ from src.lending.ghl_calls import message_time
 logger = logging.getLogger(__name__)
 
 _GHL_KINDS = {"TYPE_SMS": "text", "TYPE_EMAIL": "email", "TYPE_CAMPAIGN_CALL": "call", "TYPE_CALL": "call"}
+# Both are stored by ghl_call_import as call_dispositions "ghl:<message id>" (a workflow call is a TYPE_CAMPAIGN_CALL)
+_GHL_CALL_TYPES = frozenset({"TYPE_CALL", "TYPE_CAMPAIGN_CALL"})
 _INSTANTLY_RECEIVED = 2  # Instantly v2 email ue_type: 2 = received from the lead
 
 
@@ -182,7 +184,7 @@ def _ghl_message_touch(message: Mapping[str, Any]) -> Optional[Touch]:
     if not message.get("id"):
         return None
     # ghl_call_import stores a GHL call as call_dispositions "ghl:<message id>": the same ref, so it shows once
-    ref = f"call:ghl:{message['id']}" if message_type == "TYPE_CALL" else f"ghl_msg:{message['id']}"
+    ref = f"call:ghl:{message['id']}" if message_type in _GHL_CALL_TYPES else f"ghl_msg:{message['id']}"
     return Touch(message_time(message), "ghl", _GHL_KINDS.get(message_type, "message"), message.get("direction"),
                  message.get("status"), ref)
 
