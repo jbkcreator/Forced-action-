@@ -230,3 +230,11 @@ def test_a_ghl_top_call_is_marked_ghl_without_a_batchdialer_link():
                           call_source="ghl")
     out = flatten(render_scorecard(card([ghl_call], connects=1)))
     assert "GHL" in out and "BatchDialer \u2197" not in out and "BatchDialer ↗" not in out
+
+
+def test_recorded_ghl_calls_are_not_counted_as_missing_the_disclosure():
+    ghl_recorded = ScoredCall(dialer_call_id="ghl:a", phone_last4="1234", talk_sec=150, disposition=None, recorded=True,
+                              disclosure_logged=False, dialer_contact_id=None, extraction=None, notes_source=None,
+                              call_source="ghl")
+    numbers = render_scorecard(card([ghl_recorded, call("bd", disclosure=False)], ghl_included=True))[1]["text"]["text"]
+    assert "no disclosure reported by the dialer: 1 (BatchDialer calls; GHL does not report the disclosure)" in numbers
