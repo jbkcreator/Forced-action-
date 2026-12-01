@@ -37,6 +37,7 @@ from config.lending_staged_intake import (
     PARCEL_CACHE_DAYS,
     STANDING_NOT_FOUND,
     SUNBIZ_CACHE_DAYS,
+    SUNBIZ_SNAPSHOT_MAX_DAYS,
     SWEEP_BATCH_SIZE,
 )
 from src.lending.staged_intake import service
@@ -49,6 +50,7 @@ from src.lending.staged_intake.ports import (
     SunbizLookup,
     SunbizResult,
 )
+from src.lending.staged_intake.sunbiz_lookup import entity_name, result_from_snapshot, snapshot_from_jsonb
 from src.lending.staged_intake.uploads import is_quarantined
 from src.services.fa_max_backflip_feed import normalize_entity_name
 
@@ -169,9 +171,32 @@ def _sunbiz(db: Session, answers: Mapping[str, Any], port: SunbizLookup, now: da
     cached = _cached(db, LOOKUP_SUNBIZ, key, now - timedelta(days=SUNBIZ_CACHE_DAYS))
     if cached is not None:
         return cached
-    result = port.lookup(name).to_json()
+    stored = _from_snapshot(db, key, now - timedelta(days=SUNBIZ_SNAPSHOT_MAX_DAYS))
+    result = stored.to_json() if stored is not None else port.lookup(name).to_json()
     _cache(db, LOOKUP_SUNBIZ, key, result, now)
     return result
+
+
+_SNAPSHOT_CANDIDATES = text(
+    "SELECT raw_jsonb FROM sunbiz_snapshots WHERE status IN ('ok', 'partial') AND scraped_at >= :since "
+    "AND upper(raw_jsonb ->> 'name') LIKE :pattern ORDER BY scraped_at DESC LIMIT 50")
+_NAME_WORDS = re.compile(r"[A-Z0-9]+")
+
+
+def _from_snapshot(db: Session, key: str, not_before: datetime) -> Optional[SunbizResult]:
+    """The newest recent FA Sunbiz scrape whose entity name equals ``key`` exactly (normalized), or None (D7)."""
+    pattern = "%" + "%".join(_NAME_WORDS.findall(key)) + "%"
+    for (raw,) in db.execute(_SNAPSHOT_CANDIDATES, {"since": not_before, "pattern": pattern}):
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(data, Mapping) or normalize_entity_name(entity_name(data.get("name"))) != key:
+            continue
+        try:
+            result = result_from_snapshot(snapshot_from_jsonb(data))
+        except LookupFailed:
+            continue
+        logger.info("[staged-intake] Sunbiz standing from a stored scrape (doc %s)", result.doc_number)
+        return result
+    return None
 
 
 def address_key(address: str) -> str:

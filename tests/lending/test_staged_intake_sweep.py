@@ -22,6 +22,8 @@ from src.lending.staged_intake.ports import (ContractReading, FakeContractReader
 NOW = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)
 ENTITIES_DDL = """CREATE TABLE lending.entities (id INTEGER PRIMARY KEY AUTOINCREMENT, name_norm TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL, state TEXT, sunbiz_status TEXT, schema_version INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMP)"""
+SNAPSHOTS_DDL = """CREATE TABLE sunbiz_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, sunbiz_doc_number TEXT NOT NULL,
+    scraped_at TIMESTAMP NOT NULL, raw_html TEXT, raw_jsonb TEXT NOT NULL, parser_version TEXT NOT NULL, status TEXT NOT NULL)"""
 OAK = SunbizResult(standing="ACTIVE", raw_status="Active", name="OAK HOLDINGS LLC", doc_number="L23000123456",
                    filing_date="2023-03-14", officers=[{"name": "TORRES, MIKE", "title": "MGR"}])
 
@@ -37,6 +39,7 @@ def engine():
     with engine.begin() as conn:
         conn.execute(text(ENTITIES_DDL))
         conn.execute(text("CREATE TABLE lending.partners (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(text(SNAPSHOTS_DDL))
     LendingBase.metadata.create_all(engine, tables=[m.__table__ for m in (
         LendingIntakeApplication, LendingIntakeToken, LendingIntakeLookup, LendingIntakeUpload, LendingIntakePaidCall,
         LendingIntakeLookupCache)])
@@ -365,3 +368,48 @@ def test_an_application_excluded_after_the_claim_makes_no_paid_call(engine, port
         "reason": "application excluded"}
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM lending.intake_paid_calls")).scalar() == 0
+
+
+# --------------------------------------------------------------------------- FA's own Sunbiz scrapes (D7)
+
+def _stored_scrape(engine, *, name="Florida Limited Liability Company OAK HOLDINGS, LLC", status="ok",
+                   entity_status="ACTIVE", scraped_at=NOW - timedelta(days=10), doc="L23000999999") -> None:
+    data = {"doc_number": doc, "name": name, "entity_status": entity_status, "formation_date": "2023-03-14",
+            "managing_members": [{"name": "TORRES, MIKE", "role": "MGR", "title": "Manager"}], "officers": [],
+            "status": status}
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO sunbiz_snapshots (sunbiz_doc_number, scraped_at, raw_jsonb, parser_version, "
+                          "status) VALUES (:doc, :at, :data, 'sunbiz-parser/1.0.0', :status)"),
+                     {"doc": doc, "at": scraped_at, "data": json.dumps(data), "status": status})
+
+
+def test_a_recent_stored_scrape_answers_without_the_live_search(engine, ports) -> None:
+    _stored_scrape(engine)
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == []
+    result = _lookups(engine)["sunbiz"]["result"]
+    assert result["standing"] == "ACTIVE" and result["name"] == "OAK HOLDINGS, LLC"
+    assert result["doc_number"] == "L23000999999" and result["filing_date"] == "2023-03-14"
+    assert result["officers"] == [{"name": "TORRES, MIKE", "title": "Manager"}]
+
+
+def test_a_stored_inactive_entity_is_inactive(engine, ports) -> None:
+    _stored_scrape(engine, entity_status="INACTIVE")
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == []
+    assert _lookups(engine)["sunbiz"]["result"]["standing"] == "INACTIVE"
+
+
+@pytest.mark.parametrize("scrape", [
+    {"scraped_at": NOW - timedelta(days=181)},                                   # too old
+    {"name": "Florida Limited Liability Company OAK HOLDINGS GROUP, LLC"},       # another entity
+    {"status": "parser_failed"},                                                 # unreadable scrape
+])
+def test_no_usable_stored_scrape_falls_back_to_the_live_search(engine, ports, scrape) -> None:
+    _stored_scrape(engine, **scrape)
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == ["Oak Holdings LLC"]
+    assert _lookups(engine)["sunbiz"]["result"]["doc_number"] == "L23000123456"
