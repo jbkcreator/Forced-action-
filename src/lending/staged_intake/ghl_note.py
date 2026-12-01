@@ -5,11 +5,15 @@ refused or failed call is ``LookupFailed`` with the step and status only (never 
 """
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from src.lending.staged_intake.ports import LookupFailed
 from src.lending.web_lead_ghl import GhlLeadSink, get_live_sink
 from src.lending.web_leads import DeliveryError
+
+
+logger = logging.getLogger(__name__)
 
 
 class GhlDealNote:
@@ -23,6 +27,14 @@ class GhlDealNote:
         try:
             if any(note.startswith(marker) for note in self._sink.contact_note_bodies(contact_id)):
                 return
+        except DeliveryError as exc:
+            if not exc.config_error:
+                raise LookupFailed(str(exc)[:200]) from None
+            # The token can create notes but not read them (no contacts.readonly): post without the duplicate check
+            # rather than never posting; the note itself is still sent only once.
+            logger.warning("[staged-intake] GHL refused the notes read (%s): posting without the duplicate check; "
+                           "add contacts.readonly to the lending GHL token", exc)
+        try:
             self._sink.add_contact_note_once(contact_id, body)
         except DeliveryError as exc:
             raise LookupFailed(str(exc)[:200]) from None

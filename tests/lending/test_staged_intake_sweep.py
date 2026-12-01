@@ -345,3 +345,23 @@ def test_an_excluded_application_runs_no_lookup(engine, ports) -> None:
     assert ports.contract.calls == [] and ports.sunbiz.calls == []
     assert {kind: row["result"] for kind, row in lookups.items()} == {
         "contract": {"reason": "application excluded"}, "sunbiz": {"reason": "application excluded"}}
+
+
+def test_an_application_excluded_after_the_claim_makes_no_paid_call(engine, ports) -> None:
+    first = _application(engine, kinds=("sunbiz",))
+    second = _application(engine, kinds=("contract",))
+
+    class ExcludesTheOtherApplication(FakeSunbiz):
+        def lookup(self, llc_name):  # runs first in the batch: the buyer answers owner-occupied meanwhile
+            with engine.begin() as conn:
+                conn.execute(text("UPDATE lending.intake_applications SET stage = 'excluded' WHERE id = :id"),
+                             {"id": second})
+            return super().lookup(llc_name)
+
+    ports.sunbiz = ExcludesTheOtherApplication({"Oak Holdings LLC": OAK})
+    _run(engine, ports)
+    assert _lookups(engine, first)["sunbiz"]["status"] == "ready"
+    assert ports.contract.calls == [] and _lookups(engine, second)["contract"]["result"] == {
+        "reason": "application excluded"}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM lending.intake_paid_calls")).scalar() == 0

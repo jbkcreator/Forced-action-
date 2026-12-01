@@ -549,3 +549,21 @@ def test_a_contract_that_could_not_be_read_asks_for_the_details(engine, client) 
                           "WHERE kind = 'contract'"))
     page = client.post("/api/lending/apply/stage2", data={"session": session, "action": "refresh"}).text
     assert "We couldn't read your contract" in page and "Check my contract" not in page
+
+
+def test_a_website_lead_for_another_property_keeps_its_own_figures(engine, client, monkeypatch) -> None:
+    writer = FakeLeadWriter(duplicate=True)
+    writer.addresses[101] = "77 Website Ave, Tampa, FL 33602"  # the website inquiry that opened the lead
+    monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
+    session = _hidden(_stage1(client).text, "session")
+    client.post("/api/lending/apply/stage2", data={"session": session, "action": "submit", "loan_amount": "900000"})
+    assert writer.merged == [] and "ghl_note" in {row["kind"] for row in _rows(engine, "intake_lookups")}
+
+
+def test_the_same_property_on_the_lead_takes_the_stage2_figures(engine, client, monkeypatch) -> None:
+    writer = FakeLeadWriter(duplicate=True)
+    writer.addresses[101] = "123 OAK ST., Tampa FL 33602"  # same property, typed differently
+    monkeypatch.setattr(lending_intake_router, "lead_writer", lambda: writer)
+    session = _hidden(_stage1(client).text, "session")
+    client.post("/api/lending/apply/stage2", data={"session": session, "action": "submit", "loan_amount": "250000"})
+    assert [lead_id for lead_id, _ in writer.merged] == [101]

@@ -7,7 +7,9 @@ task plus the existing retry sweep.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.lending.staged_intake.ports import LeadOutcome
@@ -26,3 +28,6 @@ class WebLeadWriter:
 
     def merge(self, db: Session, lead_id: int, data: WebLeadInput) -> bool:
         return merge_into_existing(db, lead_id, data)
+
+    def lead_property(self, db: Session, lead_id: int) -> Optional[str]:
+        return db.execute(text("SELECT property_address FROM lending.web_leads WHERE id = :id"), {"id": lead_id}).scalar()

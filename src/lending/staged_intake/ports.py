@@ -41,11 +41,16 @@ class LeadWriter(Protocol):
         """Fill details the stored lead lacks; True when something was added (deliver again)."""
         ...
 
+    def lead_property(self, db: Session, lead_id: int) -> Optional[str]:
+        """The property address stored on the lead (None when it has none)."""
+        ...
+
 
 class FakeLeadWriter:
     def __init__(self, *, start_id: int = 100, duplicate: bool = False) -> None:
         self.created: list[WebLeadInput] = []
         self.merged: list[tuple[int, WebLeadInput]] = []
+        self.addresses: dict[int, Optional[str]] = {}  # lead id -> stored property (a website lead may be set first)
         self._next, self._duplicate = start_id, duplicate
 
     def create(self, db: Session, data: WebLeadInput, now: datetime) -> LeadOutcome:
@@ -53,12 +58,16 @@ class FakeLeadWriter:
         if self._duplicate and len(self.created) > 1:
             return LeadOutcome(self._next, created=False, deliver=False, will_contact=False, night_conversation=False)
         self._next += 1
+        self.addresses.setdefault(self._next, data.property_address)
         return LeadOutcome(self._next, created=True, deliver=data.occupancy != "owner_occupied",
                            will_contact=data.sms_consent or data.call_consent, night_conversation=False)
 
     def merge(self, db: Session, lead_id: int, data: WebLeadInput) -> bool:
         self.merged.append((lead_id, data))
         return True
+
+    def lead_property(self, db: Session, lead_id: int) -> Optional[str]:
+        return self.addresses.get(lead_id)
 
 
 # --------------------------------------------------------------------------- lookups

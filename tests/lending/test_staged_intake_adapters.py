@@ -275,6 +275,30 @@ def test_the_ghl_note_adapter_posts_once_and_never_twice() -> None:
         GhlDealNote(Sink(error=DeliveryError("note: HTTP 500"))).post("c-1", body)
 
 
+def test_a_refused_notes_read_still_posts_the_note_once() -> None:
+    from src.lending.staged_intake.ghl_note import GhlDealNote
+    from src.lending.staged_intake.ports import LookupFailed
+    from src.lending.web_leads import DeliveryError
+
+    class Sink:
+        def __init__(self, read_error):
+            self.read_error, self.posted = read_error, []
+
+        def contact_note_bodies(self, contact_id):
+            raise self.read_error
+
+        def add_contact_note_once(self, contact_id, body):
+            self.posted.append(body)
+
+    no_scope = Sink(DeliveryError("notes read: HTTP 403", config_error=True))
+    GhlDealNote(no_scope).post("c-1", "Online application 7: deal details from the borrower.")
+    assert len(no_scope.posted) == 1  # a token without contacts.readonly still gets the deal details to GHL
+    down = Sink(DeliveryError("notes read: HTTP 502"))
+    with pytest.raises(LookupFailed, match="HTTP 502"):  # GHL down: retried, nothing posted blind
+        GhlDealNote(down).post("c-1", "Online application 7: deal details from the borrower.")
+    assert down.posted == []
+
+
 def test_a_sunbiz_detail_page_that_fails_to_load_is_an_error_for_the_intake() -> None:
     import asyncio
 

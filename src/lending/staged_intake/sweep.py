@@ -238,8 +238,17 @@ def _ghl_note(db: Session, application_id: int, port: Optional[DealNotePoster], 
 
 
 def _spend(db: Session, lookup_id: int, application_id: int, kind: str, now: datetime) -> None:
-    """Record a paid call in the ledger toward today's cap, or raise ``_OverCap``. Committed before the call, so a
-    crash mid-call still counts, and a replaced lookup row never hides a call already made."""
+    """Record a paid call in the ledger toward today's cap, or raise ``_OverCap`` (cap used) / ``_SkipLookup``
+    (application excluded). Committed before the call, so a crash mid-call still counts, and a replaced lookup row
+    never hides a call already made."""
+    # Eligibility is read again here, not from the batch: the borrower may have answered owner-occupied since the
+    # claim. The row lock makes this check and an exclusion take turns; an exclusion committed first stops the call.
+    lock = " FOR UPDATE" if db.get_bind().dialect.name == "postgresql" else ""
+    stage = db.execute(text(f"SELECT stage FROM lending.intake_applications WHERE id = :app{lock}"),
+                       {"app": application_id}).scalar()
+    if stage == EXCLUDED_STAGE:
+        db.rollback()
+        raise _SkipLookup("application excluded")
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     used = db.execute(text("SELECT count(*) FROM lending.intake_paid_calls WHERE kind = :kind AND called_at >= :day"),
                       {"kind": kind, "day": day_start}).scalar_one()

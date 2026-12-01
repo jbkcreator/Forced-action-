@@ -514,12 +514,12 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     _write_answers(db, application.id, answers, application.consents, now, expect_stage=STAGE1, **columns)
     deliver = False
     if submit and application.web_lead_id is not None:
-        if _owns_lead_details(db, application.id, application.web_lead_id, answers.get("property_address")):
+        if _same_property(writer.lead_property(db, application.web_lead_id), answers.get("property_address")):
             data = _web_lead_input(answers, UNKNOWN, application.consents)
             deliver = writer.merge(db, application.web_lead_id, data)
         else:
-            logger.info("[staged-intake] stage 2 in: application %s is for another property than lead %s's first "
-                        "application: its details go in its own GHL note only", application.id, application.web_lead_id)
+            logger.info("[staged-intake] stage 2 in: application %s is for another property than lead %s: its "
+                        "details go in its own GHL note only", application.id, application.web_lead_id)
         queue_lookup(db, application.id, LOOKUP_GHL_NOTE, now)  # the full deal details reach GHL as one note
         logger.info("[staged-intake] stage 2 in: application %s details_added=%s", application.id, deliver)
     updated = load(db, application.id)
@@ -528,19 +528,12 @@ def save_stage2(db: Session, application: Application, form: Mapping[str, Any], 
     return Stage2Result(updated, deliver)
 
 
-def _address_key(address: Optional[str]) -> str:
-    return re.sub(r"[^a-z0-9]", "", (address or "").lower())
-
-
-def _owns_lead_details(db: Session, application_id: int, lead_id: int, address: Optional[str]) -> bool:
-    """Stage 2 fills the shared lead's blanks only for the lead's first application, or a later one for the same
-    property: two properties under one phone (one lead, inside the dedup window) never mix their figures."""
-    first = db.execute(text("SELECT id, answers FROM lending.intake_applications WHERE web_lead_id = :lead "
-                            "ORDER BY id LIMIT 1"), {"lead": lead_id}).mappings().first()
-    if first is None or int(first["id"]) == application_id:
-        return True
-    first_address = json.loads(first["answers"] or "{}").get("property_address")
-    return _address_key(first_address) == _address_key(address)
+def _same_property(lead_address: Optional[str], address: Optional[str]) -> bool:
+    """Stage 2 fills the shared lead's blanks only when the lead has no property yet or holds this one: a lead
+    shared inside the dedup window (a website inquiry, another application) for another property never takes this
+    application's figures."""
+    stored = _address_key(lead_address or "")
+    return not stored or stored == _address_key(address or "")
 
 
 def _contract_reading(db: Session, application_id: int) -> Optional[ContractReading]:
