@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from config.lending_compliance import DEFAULT_TZ
 from config.lending_dialer_queue import NOTES_LIST_MAX, QUALITY_CHECKS, TOP_CALLS
 from config.lending_dispositions import BOOKED_CODE, LONG_CONVERSATION_SECONDS, RECORDING_RECORDED
+from config.lending_followup import CALL_SOURCE_BATCHDIALER, CALL_SOURCE_GHL
 from src.lending.david_activity import batchdialer_counts, day_bounds, read_stage_counts
 from src.lending.dialer.call_notes import notes_button
 from src.lending.dispositions import contact_view_url
@@ -27,14 +28,23 @@ from src.lending.dispositions import contact_view_url
 logger = logging.getLogger(__name__)
 ET = ZoneInfo(DEFAULT_TZ)
 
+# His connected calls from both places he dials: his BatchDialer seat, and GHL calls the import credits to him by
+# name (ghl_call_import: caller_name from the message userId). An empty :ghl_caller matches no GHL call.
 _CALLS = text("""
-    SELECT c.dialer_call_id, c.phone, c.talk_duration_sec, c.disposition, c.recording_status,
+    SELECT c.dialer_call_id, c.call_source, c.phone, c.talk_duration_sec, c.disposition, c.recording_status,
            c.recording_disclosure_logged, c.dialer_contact_id, e.fields, e.source
       FROM lending.call_dispositions c
       LEFT JOIN lending.call_extractions e ON e.dialer_call_id = c.dialer_call_id
-     WHERE c.call_source = 'batchdialer' AND c.direction = 'outbound' AND c.caller_seat = :agent_id
-       AND coalesce(c.talk_duration_sec, 0) > 0
+     WHERE c.direction = 'outbound' AND coalesce(c.talk_duration_sec, 0) > 0
        AND c.call_ended_at >= :start AND c.call_ended_at < :end
+       AND ((c.call_source = :bd_source AND c.caller_seat = :agent_id)
+            OR (c.call_source = :ghl_source AND :ghl_caller <> '' AND lower(c.caller_name) = lower(:ghl_caller)))
+""")
+_GHL_COUNTS = text("""
+    SELECT count(*), count(*) FILTER (WHERE coalesce(talk_duration_sec, 0) > 0)
+      FROM lending.call_dispositions
+     WHERE call_source = :ghl_source AND direction = 'outbound' AND lower(caller_name) = lower(:ghl_caller)
+       AND call_ended_at >= :start AND call_ended_at < :end
 """)
 
 
@@ -49,6 +59,7 @@ class ScoredCall:
     dialer_contact_id: Optional[str]
     extraction: Optional[Mapping[str, Any]]  # None = no transcript summary and no notes
     notes_source: Optional[str]  # 'transcript' | 'caller_notes' | None
+    call_source: str = CALL_SOURCE_BATCHDIALER
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,9 @@ class Scorecard:
     calls: tuple[ScoredCall, ...]
     read_failed: bool
     booked_available: bool = True  # False when the GHL stage read failed: shown as not available, never as 0
+    ghl_dials: int = 0  # included in dials / connects; shown as the GHL share
+    ghl_connects: int = 0
+    ghl_included: bool = False  # his GHL user is known, so his GHL calls are counted
 
 
 def quality_score(call: ScoredCall) -> Optional[int]:
@@ -91,19 +105,28 @@ def _fields(raw: Any) -> Optional[Mapping[str, Any]]:
     return raw if isinstance(raw, dict) else json.loads(raw)
 
 
-def _read_calls(db: Session, day: date, agent_id: str) -> tuple[ScoredCall, ...]:
+def _read_calls(db: Session, day: date, agent_id: str, ghl_caller: str) -> tuple[ScoredCall, ...]:
     start, end = day_bounds(day)
-    rows = db.execute(_CALLS, {"agent_id": agent_id, "start": start, "end": end}).mappings().all()
+    rows = db.execute(_CALLS, {"agent_id": agent_id, "ghl_caller": ghl_caller, "bd_source": CALL_SOURCE_BATCHDIALER,
+                               "ghl_source": CALL_SOURCE_GHL, "start": start, "end": end}).mappings().all()
     return tuple(ScoredCall(
         dialer_call_id=r["dialer_call_id"], phone_last4="".join(ch for ch in (r["phone"] or "") if ch.isdigit())[-4:],
         talk_sec=int(r["talk_duration_sec"] or 0), disposition=r["disposition"],
         recorded=r["recording_status"] == RECORDING_RECORDED, disclosure_logged=bool(r["recording_disclosure_logged"]),
-        dialer_contact_id=r["dialer_contact_id"], extraction=_fields(r["fields"]), notes_source=r["source"])
-        for r in rows)
+        dialer_contact_id=r["dialer_contact_id"], extraction=_fields(r["fields"]), notes_source=r["source"],
+        call_source=r["call_source"]) for r in rows)
 
 
-def build_scorecard(db: Session, day: date, *, agent_id: str, as_of: datetime) -> Scorecard:
-    """A failed read keeps zeros and sets ``read_failed``; each read has its own savepoint."""
+def _ghl_counts(db: Session, day: date, ghl_caller: str) -> tuple[int, int]:
+    start, end = day_bounds(day)
+    dials, connects = db.execute(_GHL_COUNTS, {"ghl_source": CALL_SOURCE_GHL, "ghl_caller": ghl_caller,
+                                               "start": start, "end": end}).one()
+    return int(dials or 0), int(connects or 0)
+
+
+def build_scorecard(db: Session, day: date, *, agent_id: str, as_of: datetime, ghl_caller: str = "") -> Scorecard:
+    """His BatchDialer seat plus, when ``ghl_caller`` (his GHL user name) is given, his GHL calls. A failed read keeps
+    zeros and sets ``read_failed``; each read has its own savepoint."""
     read_failed = False
     counts: Mapping[str, int] = {}
     try:
@@ -112,10 +135,18 @@ def build_scorecard(db: Session, day: date, *, agent_id: str, as_of: datetime) -
     except Exception as exc:  # class only: SQL errors embed bound parameters
         read_failed = True
         logger.warning("[scorecard] BatchDialer counts failed for %s (%s)", day, type(exc).__name__)
+    ghl_dials = ghl_connects = 0
+    if ghl_caller:
+        try:
+            with db.begin_nested():
+                ghl_dials, ghl_connects = _ghl_counts(db, day, ghl_caller)
+        except Exception as exc:
+            read_failed = True
+            logger.warning("[scorecard] GHL call counts failed for %s (%s)", day, type(exc).__name__)
     calls: tuple[ScoredCall, ...] = ()
     try:
         with db.begin_nested():
-            calls = _read_calls(db, day, agent_id)
+            calls = _read_calls(db, day, agent_id, ghl_caller)
     except Exception as exc:
         read_failed = True
         logger.warning("[scorecard] call list failed for %s (%s)", day, type(exc).__name__)
@@ -127,10 +158,12 @@ def build_scorecard(db: Session, day: date, *, agent_id: str, as_of: datetime) -
         booked_available = False
         logger.warning("[scorecard] GHL stage counts failed for %s (%s)", day, type(exc).__name__)
     return Scorecard(
-        day=day, as_of=as_of, dials=counts.get("bd_dials", 0), connects=counts.get("bd_connected", 0),
+        day=day, as_of=as_of, dials=counts.get("bd_dials", 0) + ghl_dials,
+        connects=counts.get("bd_connected", 0) + ghl_connects,
         long_conversations=sum(c.talk_sec >= LONG_CONVERSATION_SECONDS for c in calls), booked_stage=booked_stage,
         booked_reported=counts.get("bd_booked_reported", 0), calls=calls, read_failed=read_failed,
-        booked_available=booked_available)
+        booked_available=booked_available, ghl_dials=ghl_dials, ghl_connects=ghl_connects,
+        ghl_included=bool(ghl_caller))
 
 
 def _minutes(seconds: int) -> str:
@@ -147,9 +180,11 @@ def _quality_line(card: Scorecard) -> str:
 
 def _top_line(call: ScoredCall) -> str:
     score = quality_score(call)
-    url = contact_view_url(call.dialer_contact_id)
+    url = contact_view_url(call.dialer_contact_id) if call.call_source == CALL_SOURCE_BATCHDIALER else None
     parts = [f"…{call.phone_last4}", _minutes(call.talk_sec), call.disposition or "no result logged",
              f"quality {score}/{len(QUALITY_CHECKS)}" if score is not None else "no notes"]
+    if call.call_source == CALL_SOURCE_GHL:
+        parts.append("GHL")
     if url:
         parts.append(f"<{url}|BatchDialer ↗>")
     return " · ".join(parts)
@@ -162,8 +197,10 @@ def _section(content: str) -> dict:
 def render_scorecard(card: Scorecard) -> list[dict]:
     no_disclosure = sum(1 for c in card.calls if c.recorded and not c.disclosure_logged)
     lines = [
-        f"*Dials* (all dials in his campaigns): {card.dials}",
-        f"*Connects*: {card.connects}",
+        f"*Dials*: {card.dials}" + (f" (BatchDialer campaigns {card.dials - card.ghl_dials} · GHL {card.ghl_dials})"
+                                    if card.ghl_included else " (all dials in his campaigns)"),
+        f"*Connects*: {card.connects}" + (f" (BatchDialer {card.connects - card.ghl_connects} · GHL "
+                                          f"{card.ghl_connects})" if card.ghl_included else ""),
         f"*Conversations 2+ min*: {card.long_conversations}",
         f"*Booked* (GHL stage, all callers): {card.booked_stage if card.booked_available else 'not available'}"
         f" · he reported {card.booked_reported}",

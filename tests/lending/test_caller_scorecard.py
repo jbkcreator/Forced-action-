@@ -22,7 +22,7 @@ CALL_AT = datetime(2026, 11, 25, 15, 0, tzinfo=timezone.utc)
 
 _DDL = (
     "CREATE TABLE lending.call_dispositions (dialer_call_id TEXT PRIMARY KEY, phone TEXT, call_source TEXT,"
-    " direction TEXT, caller_seat TEXT, dialer_campaign_id TEXT, talk_duration_sec INTEGER, disposition TEXT,"
+    " direction TEXT, caller_seat TEXT, caller_name TEXT, dialer_campaign_id TEXT, talk_duration_sec INTEGER, disposition TEXT,"
     " call_ended_at TIMESTAMP, recording_status TEXT, recording_disclosure_logged BOOLEAN NOT NULL DEFAULT 0,"
     " dialer_contact_id TEXT)",
     "CREATE TABLE lending.call_extractions (dialer_call_id TEXT PRIMARY KEY, phone TEXT, fields TEXT NOT NULL,"
@@ -141,14 +141,19 @@ def db(monkeypatch):
 
 
 def _insert(db, cid, *, seat="D1", talk=130, disposition="BOOKED", recording="recorded", disclosure=False,
-            direction="outbound", source="batchdialer", campaign="K1", ended=CALL_AT, contact="B1"):
+            direction="outbound", source="batchdialer", campaign="K1", ended=CALL_AT, contact="B1", caller=None):
     db.execute(text(
         "INSERT INTO lending.call_dispositions (dialer_call_id, phone, call_source, direction, caller_seat,"
-        " dialer_campaign_id, talk_duration_sec, disposition, call_ended_at, recording_status,"
-        " recording_disclosure_logged, dialer_contact_id) VALUES (:c, '+18135551234', :src, :dir, :seat, :camp,"
-        " :talk, :disp, :ended, :rec, :disc, :contact)"),
-        {"c": cid, "src": source, "dir": direction, "seat": seat, "camp": campaign, "talk": talk, "disp": disposition,
-         "ended": ended, "rec": recording, "disc": disclosure, "contact": contact})
+        " caller_name, dialer_campaign_id, talk_duration_sec, disposition, call_ended_at, recording_status,"
+        " recording_disclosure_logged, dialer_contact_id) VALUES (:c, '+18135551234', :src, :dir, :seat, :caller,"
+        " :camp, :talk, :disp, :ended, :rec, :disc, :contact)"),
+        {"c": cid, "src": source, "dir": direction, "seat": seat, "caller": caller, "camp": campaign, "talk": talk,
+         "disp": disposition, "ended": ended, "rec": recording, "disc": disclosure, "contact": contact})
+
+
+def _ghl(db, cid, *, caller="David Willis", talk=95, direction="outbound", ended=CALL_AT):
+    _insert(db, cid, seat="ghl", caller=caller, talk=talk, disposition=None, recording="none", direction=direction,
+            source="ghl", campaign="ghl", ended=ended, contact=None)
 
 
 def test_build_scorecard_reads_only_davids_seat(db):
@@ -188,3 +193,40 @@ def test_failed_booking_read_shows_not_available_not_zero(db, monkeypatch):
     assert not result.booked_available and not result.read_failed and result.dials == 1  # BatchDialer reads fine
     text_ = flatten(render_scorecard(result))
     assert "*Booked* (GHL stage, all callers): not available" in text_
+
+
+# --------------------------------------------------------------------------- his GHL calls
+
+def test_his_ghl_calls_are_counted_with_his_batchdialer_calls(db):
+    _insert(db, "bd-1")
+    _ghl(db, "ghl:a", talk=150)
+    _ghl(db, "ghl:b", talk=0)
+    _ghl(db, "ghl:c", caller="david willis", talk=40)  # stored spelling differs only in case
+    _ghl(db, "ghl:other", caller="Josh Kantor")
+    _ghl(db, "ghl:unknown", caller="GHL (unknown)")
+    _ghl(db, "ghl:in", direction="inbound")
+    result = build_scorecard(db, DAY, agent_id="D1", as_of=AS_OF, ghl_caller="David Willis")
+    assert (result.dials, result.connects) == (4, 3) and (result.ghl_dials, result.ghl_connects) == (3, 2)
+    assert sorted(c.dialer_call_id for c in result.calls) == ["bd-1", "ghl:a", "ghl:c"]
+    assert result.long_conversations == 2 and not result.read_failed
+
+
+def test_without_his_ghl_user_no_ghl_call_is_counted(db):
+    _ghl(db, "ghl:a")
+    result = build_scorecard(db, DAY, agent_id="D1", as_of=AS_OF)
+    assert (result.dials, result.connects, result.calls, result.ghl_included) == (0, 0, (), False)
+
+
+def test_post_shows_the_batchdialer_and_ghl_split():
+    blocks = render_scorecard(card(dials=57, connects=12, ghl_dials=54, ghl_connects=10, ghl_included=True))
+    numbers = blocks[1]["text"]["text"]
+    assert "*Dials*: 57 (BatchDialer campaigns 3 · GHL 54)" in numbers
+    assert "*Connects*: 12 (BatchDialer 2 · GHL 10)" in numbers
+
+
+def test_a_ghl_top_call_is_marked_ghl_without_a_batchdialer_link():
+    ghl_call = ScoredCall(dialer_call_id="ghl:a", phone_last4="1234", talk_sec=150, disposition=None, recorded=False,
+                          disclosure_logged=False, dialer_contact_id=None, extraction=None, notes_source=None,
+                          call_source="ghl")
+    out = flatten(render_scorecard(card([ghl_call], connects=1)))
+    assert "GHL" in out and "BatchDialer \u2197" not in out and "BatchDialer ↗" not in out

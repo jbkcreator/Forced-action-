@@ -56,8 +56,9 @@ def run(monkeypatch, tmp_path):
     def session():
         yield None
 
-    def build(db, day, *, agent_id, as_of):
+    def build(db, day, *, agent_id, as_of, ghl_caller=""):
         state.built += 1
+        state.ghl_caller = ghl_caller
         if isinstance(state.card, Exception):
             raise state.card
         assert agent_id == state.agent
@@ -225,3 +226,14 @@ def test_more_than_20_calls_get_several_replies_and_a_retry_sends_only_the_missi
     assert run.go(TUE_3_00) == 0
     assert [len(r["blocks"]) for r in replies] == [20, 1] and {r["thread_ts"] for r in replies} == {"1.1"}
     assert run.built == 1
+
+
+
+@pytest.mark.parametrize("user_id, expected", [("", ""), ("not-a-known-user", "")])
+def test_an_unset_or_unknown_ghl_user_counts_no_ghl_calls(user_id, expected):
+    assert task._ghl_caller(user_id) == expected
+
+
+def test_davids_known_ghl_user_is_passed_by_name(monkeypatch):
+    monkeypatch.setattr(task, "ghl_caller_name", lambda user_id: "David Willis")
+    assert task._ghl_caller(" u-david ") == "David Willis"

@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from config.lending_compliance import DEFAULT_TZ
 from config.lending_dialer_queue import SCORECARD_HOUR_ET, WORKDAYS
+from config.lending_dispositions import GHL_UNKNOWN_CALLER, ghl_caller_name
 from config.settings import get_settings
 from src.lending.db import lending_session
 from src.lending.dialer import delivery_state
@@ -53,6 +54,12 @@ def _send(client: Any, **kwargs: Any) -> Any:
                 raise
             logger.warning("[scorecard] Slack post failed (attempt %d/%d), retrying", attempt, SLACK_ATTEMPTS)
             time.sleep(SLACK_RETRY_SECONDS)
+
+
+def _ghl_caller(user_id: str) -> str:
+    """David's GHL user name as the call import stores it, or "" when his GHL user id is unset or unknown."""
+    name = ghl_caller_name(user_id.strip()) if user_id and user_id.strip() else ""
+    return "" if name == GHL_UNKNOWN_CALLER else name
 
 
 def main(argv=None, *, now: Optional[datetime] = None, client: Any = None) -> int:
@@ -96,7 +103,8 @@ def _run(args: argparse.Namespace, now: datetime, client: Any, stateful: bool) -
     if "notes" not in state:  # a retry reuses the saved payload, so a failed read cannot drop the notes thread
         try:
             with lending_session() as db:
-                card = build_scorecard(db, now_et.date(), agent_id=agent_id, as_of=now)
+                card = build_scorecard(db, now_et.date(), agent_id=agent_id, as_of=now,
+                                       ghl_caller=_ghl_caller(s.lending_david_ghl_user_id))
         except Exception as exc:  # class only: SQL errors embed bound parameters
             logger.error("[scorecard] could not build the scorecard (%s)", type(exc).__name__)
             if not args.dry_run:  # a dry run sends nothing
