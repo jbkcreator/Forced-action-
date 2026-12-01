@@ -11,6 +11,8 @@ overdue actions, new high-score leads, and today's calling queues". Cora's minut
   * Today's calls: calls booked for today. Dialer lists ready: active dialer contacts per campaign.
   * Loan files with no lender yet: the routing hold queue.
   * Standing sends (P1.4): per agent message type, approvals, % edited, and whether it is ready or graduated.
+  * Shadow mode (R1 0.9): one section per class in shadow mode, comparing its predictions with Josh's decisions
+    (``src/tasks/shadow_digest.py``). Absent while no class is in shadow mode.
 
 The digest is written for the client, not for a developer: first names, plain labels, how long something has waited
 and where to act. Row ids, tool names and booking references never appear.
@@ -47,7 +49,10 @@ from packages.agent_core.chatport import ChatPort
 from src.lending.cora_inbox import slack_safe
 from src.lending.morning_list.items import ListItem, build, render_main, render_thread
 from src.lending.morning_list.read import LinkConfig, read_candidates
+from src.lending.shadow import store as shadow_store
+from src.lending.shadow.registry import BASELINE_CLASS
 from src.lending.standing_sends import morning_card_lines, template_stats
+from src.tasks.shadow_digest import build_shadow_section
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +165,7 @@ class DigestData:
     standing_sends: list[Any] = field(default_factory=list)  # P1.4 tracker rows (TemplateStats)
     today_list: Optional[list[ListItem]] = None  # R1 1.3: None while the list is off
     david_user_id: str = ""
+    shadow_sections: list[str] = field(default_factory=list)  # R1 0.9: one Slack text per class in shadow mode
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,27 @@ def _section(db: Session, name: str, read: Callable[[], Any], default: Any, unav
         return default
 
 
+def shadow_sections(db: Session, day: date) -> list[str]:
+    """R1 0.9 D9/D15: the "Shadow mode" text for each class in shadow mode, measured since its ``--start``. The
+    baseline class is the comparison row inside the others' sections, not a section of its own; its rows are empty
+    unless it is in shadow mode too. Day N counts ET days since the start (started yesterday = day 1)."""
+    sections = []
+    sent = None
+    for cls in shadow_store.get_all_shadow_classes(db):
+        started = _as_datetime(cls["started_at"])
+        if cls["mode"] != "shadow" or started is None or cls["class_name"] == BASELINE_CLASS:
+            continue
+        if sent is None:
+            sent = shadow_store.shadow_sent_count(db)
+        sections.append(build_shadow_section(
+            class_name=cls["class_name"],
+            class_rows=shadow_store.rows_for_digest(db, cls["class_name"], started),
+            baseline_rows=shadow_store.rows_for_digest(db, BASELINE_CLASS, started),
+            day_number=max(1, (day - started.astimezone(ET).date()).days),
+            shadow_sent_count=sent, report_date=day))
+    return sections
+
+
 def gather(db: Session, day: date, now: datetime, *, halted: bool, halt_reason: str,
            morning_list: Optional[MorningListConfig] = None) -> DigestData:
     start = datetime.combine(day, time.min, ET).astimezone(timezone.utc)
@@ -244,6 +271,7 @@ def gather(db: Session, day: date, now: datetime, *, halted: bool, halt_reason: 
     hold = _section(db, "loan files without a lender",
                     lambda: dict(db.execute(_HOLD_QUEUE).mappings().one()), no_hold, missing)
     standing = _section(db, "standing sends tracker", lambda: template_stats(db), [], missing)
+    shadow = _section(db, "shadow mode", lambda: shadow_sections(db, day), [], missing)
     today_list = None
     if morning_list is not None:
         candidates, unread = read_candidates(db, now, lead_days=morning_list.lead_days, size=morning_list.size,
@@ -260,6 +288,7 @@ def gather(db: Session, day: date, now: datetime, *, halted: bool, halt_reason: 
         held_files=int(hold["held"] or 0), exhausted_files=int(hold["exhausted"] or 0),
         standing_sends=standing, today_list=today_list,
         david_user_id=morning_list.david_user_id if morning_list is not None else "",
+        shadow_sections=shadow,
     )
 
 
@@ -398,6 +427,8 @@ def render(day: date, data: DigestData, *, now: Optional[datetime] = None,
                      "All loan files are routed."),
         BriefSection("Standing sends (auto-send after 25 approvals, under 10% edited)",
                      morning_card_lines(data.standing_sends), "No agent message types yet."),
+        *(BriefSection("Shadow mode: internal test, nothing is sent", text.splitlines())
+          for text in data.shadow_sections),
     ]
     header = f"Next Deal Lending morning update: {day:%A}, {day:%B} {day.day}"
     return header, render_brief_blocks(header, sections)
