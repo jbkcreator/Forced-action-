@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -339,6 +339,15 @@ class TestIsListBlocked:
         import src.services.calendar.gate as gate
 
         monkeypatch.setattr(gate, "GATE_LIST_UNBLOCK_DATE", gate.date.today())
+        assert _is_list_blocked("list_4") is False
+
+    @pytest.fixture(autouse=True)
+    def _before_unblock_date(self, monkeypatch):
+        # The block lapses on GATE_LIST_UNBLOCK_DATE; pin it so these tests don't depend on today.
+        monkeypatch.setattr("src.services.calendar.gate.GATE_LIST_UNBLOCK_DATE", date.max)
+
+    def test_list_4_is_not_blocked_once_the_unblock_date_arrives(self, monkeypatch):
+        monkeypatch.setattr("src.services.calendar.gate.GATE_LIST_UNBLOCK_DATE", date.today())
         assert _is_list_blocked("list_4") is False
 
     def test_list_4_is_blocked_by_default(self):
