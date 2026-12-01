@@ -172,21 +172,37 @@ def _sunbiz(db: Session, answers: Mapping[str, Any], port: SunbizLookup, now: da
     if cached is not None:
         return cached
     stored = _from_snapshot(db, key, now - timedelta(days=SUNBIZ_SNAPSHOT_MAX_DAYS))
-    result = stored.to_json() if stored is not None else port.lookup(name).to_json()
+    if stored is not None:  # read afresh each time (not cached), so the snapshot age limit always holds
+        return stored.to_json()
+    result = port.lookup(name).to_json()
     _cache(db, LOOKUP_SUNBIZ, key, result, now)
     return result
 
 
+# Only each document's newest usable scrape can answer: a former name of a renamed company never matches.
 _SNAPSHOT_CANDIDATES = text(
-    "SELECT raw_jsonb FROM sunbiz_snapshots WHERE status IN ('ok', 'partial') AND scraped_at >= :since "
-    "AND upper(raw_jsonb ->> 'name') LIKE :pattern ORDER BY scraped_at DESC LIMIT 50")
+    "SELECT s.raw_jsonb FROM sunbiz_snapshots s WHERE s.status IN ('ok', 'partial') AND s.scraped_at >= :since "
+    "AND upper(s.raw_jsonb ->> 'name') LIKE :pattern "
+    "AND s.scraped_at = (SELECT max(n.scraped_at) FROM sunbiz_snapshots n "
+    "WHERE n.sunbiz_doc_number = s.sunbiz_doc_number AND n.status IN ('ok', 'partial')) "
+    "ORDER BY s.scraped_at DESC")
 _NAME_WORDS = re.compile(r"[A-Z0-9]+")
+# Legal suffixes are often punctuated ("L.L.C."), so the prefilter never relies on them.
+_SUFFIX_WORDS = frozenset({"LLC", "LC", "INC", "CORP", "CO", "LTD", "LP", "LLP", "LLLP", "PLLC", "PA", "PC", "PL"})
+
+
+def _prefilter(key: str) -> str:
+    words = _NAME_WORDS.findall(key)
+    distinctive = [word for word in words if word not in _SUFFIX_WORDS] or words
+    return f"%{max(distinctive, key=len)}%"
 
 
 def _from_snapshot(db: Session, key: str, not_before: datetime) -> Optional[SunbizResult]:
-    """The newest recent FA Sunbiz scrape whose entity name equals ``key`` exactly (normalized), or None (D7)."""
-    pattern = "%" + "%".join(_NAME_WORDS.findall(key)) + "%"
-    for (raw,) in db.execute(_SNAPSHOT_CANDIDATES, {"since": not_before, "pattern": pattern}):
+    """The newest recent FA Sunbiz scrape whose entity name equals ``key`` exactly (normalized), or None (D7).
+
+    SQL narrows by the name's longest distinctive word; the exact comparison (entity type removed, punctuation
+    ignored) happens here."""
+    for (raw,) in db.execute(_SNAPSHOT_CANDIDATES, {"since": not_before, "pattern": _prefilter(key)}):
         data = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(data, Mapping) or normalize_entity_name(entity_name(data.get("name"))) != key:
             continue

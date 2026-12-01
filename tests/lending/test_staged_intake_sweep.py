@@ -413,3 +413,30 @@ def test_no_usable_stored_scrape_falls_back_to_the_live_search(engine, ports, sc
     _run(engine, ports)
     assert ports.sunbiz.calls == ["Oak Holdings LLC"]
     assert _lookups(engine)["sunbiz"]["result"]["doc_number"] == "L23000123456"
+
+
+def test_a_former_name_of_a_renamed_company_falls_back_to_the_live_search(engine, ports) -> None:
+    _stored_scrape(engine, scraped_at=NOW - timedelta(days=20))
+    _stored_scrape(engine, name="Florida Limited Liability Company OAK RENAMED, LLC", entity_status="INACTIVE",
+                   scraped_at=NOW - timedelta(days=5))
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == ["Oak Holdings LLC"]
+
+
+def test_a_stored_answer_is_not_reused_past_the_snapshot_age_limit(engine, ports) -> None:
+    _stored_scrape(engine, scraped_at=NOW - timedelta(days=179))
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == []
+    _application(engine, kinds=("sunbiz",))
+    _run(engine, ports, now=NOW + timedelta(days=2))
+    assert ports.sunbiz.calls == ["Oak Holdings LLC"]
+
+
+def test_a_punctuated_legal_suffix_still_matches_the_stored_scrape(engine, ports) -> None:
+    _stored_scrape(engine, name="Florida Limited Liability Company OAK HOLDINGS L.L.C.")
+    _application(engine, llc="Oak Holdings LLC", kinds=("sunbiz",))
+    _run(engine, ports)
+    assert ports.sunbiz.calls == []
+    assert _lookups(engine)["sunbiz"]["result"]["standing"] == "ACTIVE"
