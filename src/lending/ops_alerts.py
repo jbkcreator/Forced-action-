@@ -32,6 +32,12 @@ def post_replies_notice(message: str) -> bool:
     return _post(get_settings().lending_replies_channel, "LENDING_REPLIES_CHANNEL", message)
 
 
+def post_to_channel(channel: str, setting: str, message: str) -> bool:
+    """Post ``message`` to a channel named by another setting (``setting`` is its name, for the unset report). False
+    (logged) when unconfigured or Slack refuses; never raises."""
+    return _post(channel, setting, message)
+
+
 _POST_NAMES = {"LENDING_OPS_CHANNEL": "ops alert", "LENDING_REPLIES_CHANNEL": "reply triage"}
 
 

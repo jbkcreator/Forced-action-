@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "_fields.html" import field_input, errors_box, money_script %}
+{% block title %}Next Deal Lending · Your deal{% endblock %}
+{% block content %}
+<h1>{% if fresh %}Got it. A few more details{% else %}Your deal{% endif %}</h1>
+<p class="lead">{{ purpose_label }}. These help us match the right lender. Skip what you don't know; you can save and finish later.</p>
+{% if contract_address %}<p class="hint">Your contract shows the property as <strong>{{ contract_address }}</strong>. If that is the right address, call us so we can correct it.</p>{% endif %}
+{% if contract_failed %}<p class="hint">We couldn't read your contract. Please enter the details yourself.</p>{% endif %}
+{% if contract_pending %}<p class="hint">We're reading your contract. Tap "Check my contract" in a minute to see what we found.</p>{% endif %}
+{{ errors_box(errors) }}
+<form id="stage2" method="post" action="/api/lending/apply/stage2" data-lock>
+  <input type="hidden" name="session" value="{{ session }}">
+  <fieldset>
+    {% for spec in fields %}{{ field_input(spec, values, suggested) }}{% endfor %}
+  </fieldset>
+  <div class="submit-bar"><button type="submit" name="action" value="submit">Send my details</button></div>
+  <p><button type="submit" name="action" value="save" class="secondary" formnovalidate>Save and finish later</button></p>
+  {% if contract_pending %}<p><button type="submit" name="action" value="refresh" class="secondary" formnovalidate>Check my contract</button></p>{% endif %}
+</form>
+<style>button.secondary { background: var(--white); border: 1px solid var(--line); }</style>
+{% endblock %}
+{% block footer_name %}Next Deal Lending{% endblock %}
+{% block scripts %}{{ money_script() }}{% endblock %}

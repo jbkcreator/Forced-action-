@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Send a deal to your buyer</h1>
+<p class="lead">Your buyer gets a link to apply with this deal already filled in, marked as referred by you. You send them
+  the link yourself; we don't contact them until they apply. <a href="/api/lending/partners/{{ token }}">Back</a></p>
+{% if errors %}<div class="errors" role="alert">{% for error in errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
+{% if link %}
+<fieldset>
+  <legend>Link for your buyer</legend>
+  <p><a href="{{ link }}">{{ link }}</a></p>
+  <p class="hint">Works once, for {{ days }} days. Copy it now: it is not shown again.</p>
+</fieldset>
+{% else %}
+<form id="buyer-link" method="post" action="/api/lending/partners/{{ token }}/buyer-link" enctype="multipart/form-data">
+  <fieldset>
+    <label for="f-address">Property address</label>
+    <input id="f-address" name="property_address" value="{{ values.property_address }}" required autocomplete="off">
+    <label for="f-price">Contract price</label>
+    <input id="f-price" name="purchase_price" class="money" inputmode="numeric" placeholder="$" value="{{ values.purchase_price }}">
+    <label for="f-contract">Purchase contract (optional)</label>
+    <input id="f-contract" name="contract" type="file" accept=".pdf,.jpg,.jpeg,.png">
+  </fieldset>
+  <div class="submit-bar"><button type="submit">Create buyer link</button></div>
+</form>
+{% endif %}
+{% endblock %}

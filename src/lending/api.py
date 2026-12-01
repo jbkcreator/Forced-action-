@@ -26,12 +26,16 @@ from src.lending.lead_arrival_alert import alert_josh
 from src.lending.enrichment.service import on_lead_created as enrich_on_lead_created
 from src.lending.enrichment.webhook import router as lending_enrichment_router
 from src.api.lending_partner_router import router as lending_partner_router
+from src.api.lending_intake_router import router as lending_intake_router
+from src.lending.staging_guard import check_expected_database
 from src.api.lending_doc_upload_router import UploadTokenLogFilter, router as lending_doc_upload_router
 from src.api.lending_instant_quote_router import router as lending_instant_quote_router
 from src.api.lending_loan_stage_router import router as lending_loan_stage_router
 from src.api.lending_lender_rules_router import router as lending_lender_rules_router
 from src.api.lending_deal_ledger_router import router as lending_deal_ledger_router
 
+# R1 1.8 staging guard: a staging host (LENDING_EXPECTED_DATABASE set) never starts against another database.
+check_expected_database(get_settings().database_url, get_settings().lending_expected_database)
 app = FastAPI(title="Lending API", docs_url=None, redoc_url=None)
 # Borrower upload links carry their token in the path: the access logs record it redacted.
 for _access_logger in ("uvicorn.access", "gunicorn.access"):
@@ -58,6 +62,7 @@ lendingflow_events.subscribe(enrich_on_lead_created)
 # T-05: alert Josh's phone (Slack @-mention) the moment a LendingFlow lead arrives.
 lendingflow_events.subscribe(alert_josh)
 app.include_router(lending_partner_router)
+app.include_router(lending_intake_router)
 app.include_router(lending_doc_upload_router)
 app.include_router(lending_instant_quote_router)
 app.include_router(lending_loan_stage_router)

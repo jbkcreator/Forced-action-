@@ -324,7 +324,22 @@ class TestIsListBlocked:
     """BLOCKED_LIST_KEYS default blocks list_4 (brokers/LOs, Josh's Oct 4
     email §2) — the key format matches source_tag_for()'s real output for
     pool_name="mortgage_broker" (src/services/lending/pool_extraction.py),
-    confirmed against calling_pool_staging.source_tag on the real DB."""
+    confirmed against calling_pool_staging.source_tag on the real DB.
+
+    The block lasts until GATE_LIST_UNBLOCK_DATE; these tests pin that date ahead of today so they check the
+    blocking rule itself, whatever day the suite runs."""
+
+    @pytest.fixture(autouse=True)
+    def _before_unblock_date(self, monkeypatch):
+        import src.services.calendar.gate as gate
+
+        monkeypatch.setattr(gate, "GATE_LIST_UNBLOCK_DATE", gate.date.today() + timedelta(days=30))
+
+    def test_list_4_is_unblocked_once_the_unblock_date_has_passed(self, monkeypatch):
+        import src.services.calendar.gate as gate
+
+        monkeypatch.setattr(gate, "GATE_LIST_UNBLOCK_DATE", gate.date.today())
+        assert _is_list_blocked("list_4") is False
 
     def test_list_4_is_blocked_by_default(self):
         assert _is_list_blocked("list_4") is True

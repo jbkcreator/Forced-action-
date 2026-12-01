@@ -2,7 +2,8 @@
 {% block content %}
 <h1>Send a file to Next Deal Lending</h1>
 <p class="lead">Submitting as {{ partner.name }}{% if partner.company %} · {{ partner.company }}{% endif %}.
-  Takes about 3 minutes. <a href="/api/lending/partners/{{ token }}/status">See your files</a></p>
+  Takes about 3 minutes. <a href="/api/lending/partners/{{ token }}/status">See your files</a>{% if buyer_links %} ·
+  <a href="/api/lending/partners/{{ token }}/buyer-link">Send a deal to your buyer</a>{% endif %}</p>
 
 {% if errors %}
 <div class="errors" role="alert">
