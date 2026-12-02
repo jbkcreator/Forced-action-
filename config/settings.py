@@ -1168,6 +1168,9 @@ class AppSettings(BaseSettings):
 	# R1 1.6: David's 6 AM dialer queue check (src/tasks/lending_dialer_queue_check.py) and 2:45 PM scorecard + notes form (src/tasks/lending_caller_scorecard.py); both off until enabled
 	lending_dialer_queue_check_enabled: bool = Field(default=False, env="LENDING_DIALER_QUEUE_CHECK_ENABLED")
 	lending_caller_scorecard_enabled: bool = Field(default=False, env="LENDING_CALLER_SCORECARD_ENABLED")
+	# R1 1.6 G1: 6 AM ET rebuild of David's GHL list tag (src/tasks/lending_david_ghl_list.py); off, and a dry run (log only) until both are changed
+	lending_david_ghl_list_enabled: bool = Field(default=False, env="LENDING_DAVID_GHL_LIST_ENABLED")
+	lending_david_ghl_list_dry_run: bool = Field(default=True, env="LENDING_DAVID_GHL_LIST_DRY_RUN")
 	lending_flagged_tag: str = Field(default="flag-for-josh", env="LENDING_FLAGGED_TAG")  # GHL tag David adds to a lead for Josh (name TBC by client)
 	# Retargeting audience export (src/tasks/lending_audience_export.py): nightly hashed files, written only when both are set
 	lending_audience_export_enabled: bool = Field(default=False, env="LENDING_AUDIENCE_EXPORT_ENABLED")

@@ -294,14 +294,22 @@ class LinkConfig:
     ghl_location_id: str = ""
 
 
+def ghl_contact_ids(db: Session, phones: Sequence[str]) -> dict[str, str]:
+    """phone -> the GHL contact id we hold for it (LendingFlow lead, website lead, then dialer load), one read. A
+    phone with none is left out. Also the David GHL list job's mapping (``src/lending/dialer/david_list.py``)."""
+    ghl: dict[str, str] = {}
+    if phones:
+        for row in db.execute(_GHL_IDS, {"phones": sorted(set(phones))}).mappings():
+            ghl.setdefault(row["phone"], row["ghl_contact_id"])
+    return ghl
+
+
 def _with_links(db: Session, items: list[ListItem], links: LinkConfig) -> list[ListItem]:
     """GHL and BatchDialer contact links, from ids we already hold (one batch read per system, by phone)."""
     phones = sorted({i.phone for i in items if i.phone})
-    ghl: dict[str, str] = {}
+    ghl = ghl_contact_ids(db, phones)
     dialer: dict[str, str] = {}
     if phones:
-        for row in db.execute(_GHL_IDS, {"phones": phones}).mappings():
-            ghl.setdefault(row["phone"], row["ghl_contact_id"])
         for row in db.execute(_DIALER_IDS, {"phones": phones}).mappings():
             dialer.setdefault(row["phone"], str(row["dialer_contact_id"]))
     out = []

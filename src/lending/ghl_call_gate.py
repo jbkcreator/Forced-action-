@@ -1,6 +1,7 @@
 """Calling rules on Josh's GHL call lists (G5): attempt limit, calling hours, DNC result and the emergency stop.
 
-Josh calls from eight GHL smart lists, one per lead-type tag (GHL_CALL_LIST_TAGS), each excluding
+Josh calls from eight GHL smart lists, one per lead-type tag, and David from his daily list (GHL_DAVID_LIST_TAG, rebuilt
+at 6 AM ET by src.tasks.lending_david_ghl_list); all are in GHL_CALL_LIST_TAGS and each excludes
 GHL_DO_NOT_CALL_NOW_TAG. Every run reads the listed contacts, decides which cannot be called now, and adds or removes
 that tag only where the answer changed: an unchanged contact costs no GHL call, and GHL's tag is the only state.
 Lead-type tags are never touched (removing and re-adding "lendingflow" re-fires GHL workflows).
