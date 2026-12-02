@@ -131,7 +131,7 @@ def finish_card(loaded: LoadedCard, *, remote: Sequence[TouchSource], limit: int
                       "direction": t.direction, "outcome": t.outcome} for t in result.touches],
         "unavailable": list(result.unavailable),
         "total_touches": result.total,
-        "more_not_shown": result.total - len(result.touches),
+        "more_not_shown": result.hidden,
         "ghl_history_days": GHL_HISTORY_DAYS,
     }
 

@@ -27,7 +27,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from config.lending_compliance import DEFAULT_TZ
-from config.lending_contact_spine import TIMELINE_LIMIT
+from config.lending_contact_spine import TIMELINE_LIMIT, TIMELINE_MAX_LIMIT
 from config.lending_instant_quote import MAX_DEAL_AMOUNT as MAX_QUOTE_AMOUNT
 from config.lending_reply_agent import QUOTED_NUMBER_PATTERNS
 from config.settings import get_settings
@@ -215,7 +215,7 @@ class FindLeadInput(_Input):
 class ContactCardInput(_Input):
     query: str = Field(..., min_length=3, max_length=200,
                        description="A phone number, email address, name or lead_ref (e.g. lendingflow_lead:12).")
-    limit: int = Field(TIMELINE_LIMIT, ge=1, le=200, description="How many touches to list, newest first.")
+    limit: int = Field(TIMELINE_LIMIT, ge=1, le=TIMELINE_MAX_LIMIT, description="How many touches to list, newest first.")
 
 
 class WebLeadsInput(_Input):
@@ -1039,7 +1039,7 @@ class CoraToolkit:
             Tool("get_contact_card", "One person's unified contact card: phones (last 4), emails, LLCs, which of GHL, "
                  "BatchDialer and Instantly know them, and every touch newest first with no duplicates (GHL: the last "
                  "ghl_history_days days). When more_not_shown is above 0, say how many touches were not shown and "
-                 "offer a higher limit (max 200). Look up by phone, email, name or lead_ref.", ContactCardInput, read, self.contact_card),
+                 f"offer a higher limit (max {TIMELINE_MAX_LIMIT}). Look up by phone, email, name or lead_ref.", ContactCardInput, read, self.contact_card),
             Tool("list_web_leads", "Recent nextdeallending.com form leads and whether they reached GoHighLevel.",
                  WebLeadsInput, read, self.list_web_leads),
             Tool("list_upcoming_bookings", "Booked calls starting soon with their reminder status, and open "

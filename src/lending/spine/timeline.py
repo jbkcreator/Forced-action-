@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 class Timeline:
     touches: tuple[Touch, ...]
     unavailable: tuple[str, ...]
-    total: int = 0  # every merged touch; ``touches`` holds the newest ``limit``
+    total: int
+
+    @property
+    def hidden(self) -> int:
+        return self.total - len(self.touches)
 
 
 def _newest_first(touch: Touch) -> tuple[bool, float]:
