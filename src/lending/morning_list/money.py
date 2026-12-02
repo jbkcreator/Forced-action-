@@ -16,6 +16,7 @@ lender group "backflip" when the file's routed lender is named Backflip. A fee w
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from sqlalchemy.orm import Session
 from config.lending_cohorts import FEE_FIELD, FUNDED_STAGE_KEYS
 from config.lending_money_model import (
     CLOSE_RATE_60D, CLOSE_RATE_WINDOW_DAYS, DEFAULT_POINTS, ESTIMATE, FUNDED_STAGE, LENDER_GROUPS, MEASURED,
-    MIN_FUNDED_PER_SLOT, PRODUCT_BY_LOAN_TYPE, PRODUCTS, FeeEstimate, MeasuredRates, Value, expected_fee_per_hour,
+    MIN_FUNDED_PER_SLOT, PRODUCT_BY_LOAN_TYPE, PRODUCTS, FeeEstimate, MeasuredRates, Tables, Value, expected_fee_per_hour, tables_from_json,
 )
 from src.lending.lendingflow import loan_type_code
 from src.lending.morning_list.items import ListItem
@@ -88,6 +89,20 @@ def measured_close_rates(db: Session, now: datetime) -> MeasuredRates:
             for row in rows if row["deals"]}
 
 
+def current_tables(raw: Optional[str] = None) -> Tables:
+    """The money-model inputs in force: LENDING_MONEY_MODEL_JSON over the defaults. A bad setting falls back to the
+    defaults (all labelled, so the list still says "estimated") and logs a warning."""
+    if raw is None:
+        from config.settings import get_settings
+
+        raw = get_settings().lending_money_model_json
+    try:
+        return tables_from_json(raw)
+    except (ValueError, ArithmeticError) as exc:  # json.JSONDecodeError is a ValueError
+        logger.warning("[morning-list] LENDING_MONEY_MODEL_JSON ignored (%s); defaults used", type(exc).__name__)
+        return Tables()
+
+
 def fee_of(db: Session, now: datetime) -> FeeOf:
     """The per-item fee for this build. Backflip fit is not known at list time, so every item uses the "other" lender
     group (the same flat estimate today)."""
@@ -98,10 +113,11 @@ def fee_of(db: Session, now: datetime) -> FeeOf:
         logger.warning("[morning-list] measured close rates not available (%s); ladder estimates used",
                        type(exc).__name__)
         measured = {}
+    tables = current_tables()
 
     def fee(item: ListItem) -> Optional[FeeEstimate]:
         return expected_fee_per_hour(loan_amount=item.loan_amount, product=item.product, stage=item.stage,
-                                     backflip_fits=False, measured=measured)
+                                     backflip_fits=False, measured=measured, tables=tables)
 
     return fee
 
@@ -156,7 +172,7 @@ def read_funded_samples(db: Session) -> list[FundedSample]:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="R1 1.3 money model inputs (read-only).")
     parser.add_argument("--points", action="store_true", required=True,
-                        help="log the POINTS config lines from funded loans")
+                        help="log the LENDING_MONEY_MODEL_JSON points from funded loans")
     parser.parse_args(argv)
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -166,9 +182,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         samples = read_funded_samples(db)
         rates = measured_close_rates(db, datetime.now(timezone.utc))
     logger.info("funded loans with a fee and a loan file: %d", len(samples))
-    for (group, product), value in points_by_slot(samples).items():
-        logger.info('    ("%s", "%s"): Value(Decimal("%s"), %s),', group, product, value.value,
-                    "MEASURED" if value.source == MEASURED else "ESTIMATE")
+    measured_points = {f"{group}:{product}": {"value": str(value.value), "source": value.source}
+                       for (group, product), value in points_by_slot(samples).items() if value.source == MEASURED}
+    logger.info("LENDING_MONEY_MODEL_JSON points (measured slots only; the others keep the flat estimate): %s",
+                json.dumps({"points": measured_points}))
     for stage, (rate, deals) in sorted(rates.items()):
         logger.info("close rate %s: %.2f over %d deals", stage, rate, deals)
     return 0

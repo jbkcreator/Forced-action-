@@ -49,3 +49,40 @@ def test_none_safe() -> None:
     assert mm.expected_fee_per_hour(loan_amount=100_000, product="flip", stage="FUNDED", backflip_fits=False) is None
     unknown = mm.expected_fee_per_hour(loan_amount=100_000, product=None, stage=None, backflip_fits=False)
     assert unknown == mm.FeeEstimate(per_hour=Decimal(100), estimated=True)  # flat 2.0 points x 0.05 INTAKE
+
+
+# LENDING_MONEY_MODEL_JSON: client values change without a code release (client answer #2).
+def test_empty_setting_keeps_the_defaults() -> None:
+    assert mm.tables_from_json("") == mm.Tables()
+
+
+def test_a_bare_number_is_client_confirmed_and_drops_the_estimate_label() -> None:
+    tables = mm.tables_from_json('{"points": {"other:flip": 2.5}, "close_rates": {"SUBMITTED": 0.4},'
+                                 ' "josh_hours": {"flip": 1}}')
+    assert tables.points[("other", "flip")] == mm.Value(Decimal("2.5"), mm.CONFIRMED)
+    assert tables.points[("other", "dscr")] == mm.Value(Decimal("2.0"), mm.ESTIMATE)  # untouched slot
+    fee = mm.expected_fee_per_hour(loan_amount=200_000, product="flip", stage="SUBMITTED", backflip_fits=False,
+                                   tables=tables)
+    assert fee == mm.FeeEstimate(per_hour=Decimal(2000), estimated=False)  # 200k x 2.5% x 0.4 / 1
+
+
+def test_a_confirmed_rate_wins_over_a_measured_one() -> None:
+    tables = mm.tables_from_json('{"close_rates": {"CLOSING": 0.9}}')
+    got = mm.close_rate("CLOSING", {"CLOSING": (Decimal("0.7"), 25)}, tables.close_rates)
+    assert got == mm.Value(Decimal("0.9"), mm.CONFIRMED)
+
+
+def test_bad_settings_are_rejected() -> None:
+    import pytest
+
+    for raw in ('{"points": {"other:bridge": 2}}', '{"close_rates": {"FUNDED": 0.5}}', '{"close_rates": {"FIT": 1.5}}',
+                '{"points": {"other:flip": -1}}', '{"pts": {}}', '{"points": {"other:flip": {"value": 2, "source": "x"}}}'):
+        with pytest.raises(ValueError):
+            mm.tables_from_json(raw)
+
+
+def test_a_bad_setting_falls_back_to_the_defaults() -> None:
+    from src.lending.morning_list.money import current_tables
+
+    assert current_tables("{not json") == mm.Tables()
+    assert current_tables('{"points": {"other:flip": 3}}').points[("other", "flip")].source == mm.CONFIRMED
