@@ -3,7 +3,8 @@ voice, held for approval in #approvals. Nothing here sends: ``submit_all`` hands
 the relay runs every send-time check (consent, 8 AM-8 PM window, suppression, halt, recipient re-check).
 
 Eligible: a new warm lead or a callback, more than 24 hours old for a warm lead (speed-to-lead owns the first day),
-no outbound message from us in the last 3 days and no open draft for that phone. The writer (an LLM) sees the first
+no outbound message from us or from GHL (workflows included, ``ghl_touch``) in the last 3 days and no open draft for
+that phone. The writer (an LLM) sees the first
 name and the one-line brief only, never a phone or email. A draft that fails, comes back empty, or quotes a number
 (``reply_guard.quotes_numbers``: rates, points, fees, amounts) is replaced by the fixed template.
 """

@@ -150,12 +150,11 @@ def test_open_and_recent_contact_follow_the_real_queue_statuses() -> None:
     assert contacted == {"+1001", "+1004"}
 
 
-def test_drafts_step_waits_for_the_posted_digest_and_never_drafts_twice() -> None:
+def _drafts_world():
+    """A posted-digest-capable SQLite queue, a gate that records keys, and the step's settings."""
     from types import SimpleNamespace
 
     from sqlalchemy import text
-
-    from src.lending.morning_list.step import make_morning_drafts
 
     eng = _queue_engine()
     with eng.begin() as conn:
@@ -183,21 +182,107 @@ def test_drafts_step_waits_for_the_posted_digest_and_never_drafts_twice() -> Non
                                lending_morning_digest_time="07:47", lending_morning_list_size=50,
                                lending_morning_list_lead_days=14, lending_david_slack_user_id="",
                                lending_ghl_app_url="", lending_ghl_location_id="")
-    gate, clock = Gate(), [NOW]
-    step = make_morning_drafts(eng, settings, gate=gate, writer=writer("Hi Ann"), clock=lambda: clock[0])
+    return eng, Gate(), settings
+
+
+def _post_digest(eng) -> None:
+    from sqlalchemy import text
+
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO lending.cora_morning_digests VALUES (:d, :t)"), {"d": NOW.date(), "t": NOW})
+
+
+def test_drafts_step_waits_for_the_posted_digest_and_never_drafts_twice(monkeypatch) -> None:
     import src.lending.morning_list.step as step_module
 
-    original = step_module.read_candidates
-    step_module.read_candidates = lambda *a, **k: ([lead()], [])
-    try:
-        assert step() is None  # digest not posted yet
-        with eng.begin() as conn:
-            conn.execute(text("INSERT INTO lending.cora_morning_digests VALUES (:d, :t)"),
-                         {"d": NOW.date(), "t": NOW})
-        clock[0] = NOW + timedelta(minutes=15)
-        assert step() == 1
-        clock[0] = NOW + timedelta(minutes=30)
-        assert step() == 0  # already drafted today (even though Josh rejected it)
-    finally:
-        step_module.read_candidates = original
+    eng, gate, settings = _drafts_world()
+    clock = [NOW]
+    step = step_module.make_morning_drafts(eng, settings, gate=gate, writer=writer("Hi Ann"), clock=lambda: clock[0],
+                                           ghl_touched=lambda phones, since: set())
+    monkeypatch.setattr(step_module, "read_candidates", lambda *a, **k: ([lead()], []))
+    assert step() is None  # digest not posted yet
+    _post_digest(eng)
+    clock[0] = NOW + timedelta(minutes=15)
+    assert step() == 1
+    clock[0] = NOW + timedelta(minutes=30)
+    assert step() == 0  # already drafted today (even though Josh rejected it)
     assert gate.keys == ["morning:2026-11-25:lf:1"]
+
+
+def test_a_lead_ghl_texted_inside_the_no_touch_window_gets_no_draft(monkeypatch) -> None:
+    import src.lending.morning_list.step as step_module
+
+    eng, gate, settings = _drafts_world()
+    asked = []
+
+    def ghl_touched(phones, since):
+        asked.append((sorted(phones), since))
+        return {"+18135551111"}
+
+    step = step_module.make_morning_drafts(eng, settings, gate=gate, writer=writer("Hi Ann"),
+                                           clock=lambda: NOW + timedelta(minutes=15), ghl_touched=ghl_touched)
+    monkeypatch.setattr(step_module, "read_candidates", lambda *a, **k: ([lead()], []))
+    _post_digest(eng)
+    assert step() == 0 and gate.keys == []
+    assert asked == [(["+18135551111"], NOW + timedelta(minutes=15) - timedelta(days=3))]
+
+
+def test_when_ghl_cannot_be_read_no_draft_is_made(monkeypatch) -> None:
+    import src.lending.morning_list.step as step_module
+
+    eng, gate, settings = _drafts_world()
+
+    def unreadable(phones, since):
+        raise RuntimeError("GHL 503")
+
+    step = step_module.make_morning_drafts(eng, settings, gate=gate, writer=writer("Hi Ann"),
+                                           clock=lambda: NOW + timedelta(minutes=15), ghl_touched=unreadable)
+    monkeypatch.setattr(step_module, "read_candidates", lambda *a, **k: ([lead(), lead("lf:2", phone="+18135552222")],
+                                                                          []))
+    _post_digest(eng)
+    assert step() == 0 and gate.keys == []
+
+
+def test_without_a_ghl_account_the_reader_fails_closed() -> None:
+    import pytest
+
+    from src.lending.morning_list.ghl_touch import ghl_touch_reader
+
+    with pytest.raises(RuntimeError):
+        ghl_touch_reader(None)(["+18135551111"], NOW)
+
+
+def test_the_ghl_reader_finds_outbound_texts_and_emails_on_list_phones_only() -> None:
+    from types import SimpleNamespace
+
+    from src.lending.morning_list.ghl_touch import ghl_outbound_phones
+
+    since = NOW - timedelta(days=3)
+    ms = int(NOW.timestamp() * 1000)
+    convs = [{"id": "c1", "phone": "(813) 555-1111", "lastMessageDate": ms},
+             {"id": "c2", "phone": "+18135552222", "lastMessageDate": ms - 1},
+             {"id": "c3", "phone": "+18135553333", "lastMessageDate": ms - 2},
+             {"id": "c4", "phone": "+19995550000", "lastMessageDate": ms - 3},
+             {"id": "c5", "phone": "+18135554444", "lastMessageDate": ms - 4}]
+    at = (NOW - timedelta(days=1)).isoformat()
+    messages = {
+        "c1": [{"direction": "outbound", "messageType": "TYPE_SMS", "dateAdded": at}],  # workflow text: no userId
+        "c2": [{"direction": "outbound", "messageType": "TYPE_SMS", "status": "failed", "dateAdded": at},
+               {"direction": "inbound", "messageType": "TYPE_SMS", "dateAdded": at}],
+        "c3": [{"direction": "outbound", "messageType": "TYPE_EMAIL", "dateAdded": at}],
+        "c5": [{"direction": "outbound", "messageType": "TYPE_CALL", "dateAdded": at}],
+    }
+    read = []
+
+    def get(url, **kw):
+        if url.endswith("/conversations/search"):
+            body = {"conversations": convs}
+        else:
+            cid = url.split("/")[-2]
+            read.append(cid)
+            body = {"messages": {"messages": messages[cid], "nextPage": False}}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
+
+    phones = ["+18135551111", "+18135552222", "+18135553333", "+18135554444"]
+    assert ghl_outbound_phones(get, "B", {}, "loc", phones, since) == {"+18135551111", "+18135553333"}
+    assert "c4" not in read  # a conversation whose phone is not on the list is never read
