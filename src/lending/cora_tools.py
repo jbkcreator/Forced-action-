@@ -1037,8 +1037,9 @@ class CoraToolkit:
             Tool("find_lead", "Look up a lead by name, phone or email. Returns lead_ref (needed for drafts), last "
                  "call, text consent, opt-out and do-not-contact status.", FindLeadInput, read, self.find_lead),
             Tool("get_contact_card", "One person's unified contact card: phones (last 4), emails, LLCs, which of GHL, "
-                 "BatchDialer and Instantly know them, and every touch newest first with no duplicates. Look up by "
-                 "phone, email, name or lead_ref.", ContactCardInput, read, self.contact_card),
+                 "BatchDialer and Instantly know them, and every touch newest first with no duplicates (GHL: the last "
+                 "ghl_history_days days). When more_not_shown is above 0, say how many touches were not shown and "
+                 "offer a higher limit (max 200). Look up by phone, email, name or lead_ref.", ContactCardInput, read, self.contact_card),
             Tool("list_web_leads", "Recent nextdeallending.com form leads and whether they reached GoHighLevel.",
                  WebLeadsInput, read, self.list_web_leads),
             Tool("list_upcoming_bookings", "Booked calls starting soon with their reminder status, and open "

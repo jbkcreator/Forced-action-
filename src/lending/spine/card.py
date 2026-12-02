@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from config.lending_contact_spine import CARD_MATCH_LIMIT, EMAIL, ENTITY, PHONE, TIMELINE_LIMIT
+from config.lending_contact_spine import CARD_MATCH_LIMIT, EMAIL, ENTITY, GHL_HISTORY_DAYS, PHONE, TIMELINE_LIMIT
 from src.lending.spine.contact_spine import canonical_id
 from src.lending.spine.identity import email_identifier, phone_identifier
 from src.lending.spine.timeline import merge_touches
@@ -130,6 +130,9 @@ def finish_card(loaded: LoadedCard, *, remote: Sequence[TouchSource], limit: int
         "timeline": [{"at": t.at.isoformat() if t.at else None, "system": t.system, "kind": t.kind,
                       "direction": t.direction, "outcome": t.outcome} for t in result.touches],
         "unavailable": list(result.unavailable),
+        "total_touches": result.total,
+        "more_not_shown": result.total - len(result.touches),
+        "ghl_history_days": GHL_HISTORY_DAYS,
     }
 
 
