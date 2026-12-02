@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
 
@@ -25,6 +25,7 @@ from config.lending_reminders import TIMEZONE
 from config.settings import get_settings
 from src.lending.ghl_account import GhlAccount, ghl_headers, lending_ghl_account
 from src.lending.inbound import ghl_stage, journal
+from src.lending.inbound import lendingflow_gap as lf_gap
 from src.services import ghl_webhook
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ class Slot(Protocol):
 
     def find_missing(self, since: datetime) -> Iterable[dict[str, Any]]: ...
 
-    def heal(self, payload: dict[str, Any]) -> None: ...
+    def heal(self, payload: dict[str, Any]) -> Optional[str]: ...  # an optional summary note (ids only)
 
 
 class SlotWarning(Exception):
@@ -62,6 +63,7 @@ class SlotReport:
     heal_failures: int = 0
     error: Optional[str] = None
     warning: Optional[str] = None
+    notes: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
@@ -85,8 +87,10 @@ def run_slot(slot: Slot, since: datetime, *, dry_run: bool) -> SlotReport:
         return report
     for payload in payloads:
         try:
-            slot.heal(payload)
+            note = slot.heal(payload)
             report.healed += 1
+            if note:
+                report.notes.append(note)
         except Exception as exc:  # class only
             report.heal_failures += 1
             logger.error("[lending-reconcile] %s heal failed (%s)", slot.name, type(exc).__name__)
@@ -104,6 +108,7 @@ def format_summary(reports: Sequence[SlotReport], *, hours: int) -> str:
         if r.warning:
             line += f", warning: {r.warning}"
         lines.append(line)
+        lines.extend(f"    - {note}" for note in r.notes)
     return "\n".join(lines)
 
 
@@ -212,12 +217,68 @@ class GhlStageSlot:
             raise ReconcileError("ghl_stage handler failed (saved for retry)")
 
 
+# ---- LendingFlow lead slot (gap grill G1, G4, G5) -----------------------------------------------------------------
+
+def _db_known_keys(leads: Sequence[lf_gap.GhlLead]) -> tuple[set[str], set[str]]:
+    from src.lending.db import lending_session
+
+    with lending_session() as db:
+        return lf_gap.known_keys(db, leads)
+
+
+def _ingest_lead(body: dict[str, Any]) -> journal.IngestResult:
+    from src.lending.inbound import lendingflow as lf_journal
+    from src.lending.lendingflow import parse_lendingflow
+
+    return lf_journal.ingest_lead(parse_lendingflow(body), body)
+
+
+class GhlLendingFlowSlot:
+    """LendingFlow contacts GHL added in the window that have no lead with us (the GHL intake workflow's forward
+    failed), saved through the LendingFlow journal handler with their GHL arrival time. The sweep then pushes them
+    to GHL and the normal intro-text and alarm rules apply."""
+
+    name = "LendingFlow leads"
+
+    def __init__(self, account: Optional[GhlAccount], tag: str, custom_fields: dict[str, str], *,
+                 request: Optional[Request] = None,
+                 known: Callable[[Sequence[lf_gap.GhlLead]], tuple[set[str], set[str]]] = _db_known_keys,
+                 ingest: Callable[[dict[str, Any]], Any] = _ingest_lead,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+        self._account, self._tag, self._fields = account, tag.strip(), custom_fields
+        self._request, self._known, self._ingest, self._now = request, known, ingest, now
+
+    def find_missing(self, since: datetime) -> list[dict[str, Any]]:
+        if not self._tag:
+            raise SlotWarning("not configured (LENDING_RECONCILE_LF_GHL_TAG unset)")
+        if self._account is None:
+            raise ReconcileError("LENDING_GHL_API_KEY / LENDING_GHL_LOCATION_ID unset")
+        try:
+            leads = lf_gap.GhlLendingFlowReader(self._account, self._tag, request=self._request).contacts_since(since)
+        except lf_gap.GapReadError as exc:
+            raise ReconcileError(str(exc)) from None
+        ids, phones = self._known(leads) if leads else (set(), set())
+        return [lf_gap.intake_body(lead, self._fields) for lead in lf_gap.missing(leads, ids, phones)]
+
+    def heal(self, payload: dict[str, Any]) -> Optional[str]:
+        result = self._ingest(payload)
+        if result.outcome == "failed":
+            raise ReconcileError("lendingflow_lead handler failed (saved for retry)")
+        added = lf_gap.reconcile_received_at(payload)
+        late = f", {(self._now() - added).total_seconds() / 3600:.1f} h late" if added else ""
+        return f"GHL contact {payload[lf_gap.RECONCILE_KEY]['ghl_contact_id']} saved{late}"
+
+
 def _pipeline_ids() -> list[str]:
     return [p.strip() for p in get_settings().lending_reconcile_ghl_pipeline_ids.split(",") if p.strip()]
 
 
 def default_slots() -> list[Slot]:
-    return [GhlStageSlot(lending_ghl_account(), _pipeline_ids())]
+    settings = get_settings()
+    account = lending_ghl_account()
+    return [GhlStageSlot(account, _pipeline_ids()),
+            GhlLendingFlowSlot(account, settings.lending_reconcile_lf_ghl_tag,
+                               lf_gap.field_map(settings.lending_reconcile_lf_field_map))]
 
 
 # ---- job -------------------------------------------------------------------------------------------------------
