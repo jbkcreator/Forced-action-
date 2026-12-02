@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 class Timeline:
     touches: tuple[Touch, ...]
     unavailable: tuple[str, ...]
+    total: int
+
+    @property
+    def hidden(self) -> int:
+        return self.total - len(self.touches)
 
 
 def _newest_first(touch: Touch) -> tuple[bool, float]:
@@ -52,4 +57,4 @@ def merge_touches(local: Iterable[Touch], keys: ContactKeys, *, remote: Sequence
             elif local.outcome is None and touch.outcome:  # no disposition recorded: keep the provider's status
                 by_ref[touch.ref] = replace(local, outcome=touch.outcome)
     ordered = sorted(by_ref.values(), key=_newest_first)
-    return Timeline(touches=tuple(ordered[:limit]), unavailable=tuple(unavailable))
+    return Timeline(touches=tuple(ordered[:limit]), unavailable=tuple(unavailable), total=len(ordered))

@@ -101,3 +101,12 @@ def test_an_instantly_deal_triage_mentions_josh(monkeypatch):
 def test_instantly_keeps_its_names_after_the_move():
     assert instantly_replies.CLASSIFY_PROMPT == classify_prompt("instantly_email")
     assert instantly_replies.classify_reply is classify_reply and instantly_replies.Triage is Triage
+
+
+def test_a_call_request_alone_is_a_question_not_a_deal():
+    """Spec 1.5: Josh is pinged only on deal items that need his pricing, terms or closing decision."""
+    prompt = classify_prompt("ghl_email")
+    deal = prompt[prompt.index('"deal" ('):prompt.index('"question" (')]
+    question = prompt[prompt.index('"question" ('):prompt.index('"objection" (')]
+    assert "pricing, terms or closing" in deal and "call" not in deal
+    assert "only asks for a call" in question
