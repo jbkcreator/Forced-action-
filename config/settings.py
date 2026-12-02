@@ -986,6 +986,12 @@ class AppSettings(BaseSettings):
 	# Days after which a pricing sheet / bank statement is too old for a lender package.
 	lending_pricing_sheet_max_age_days: int = Field(default=30, env="LENDING_PRICING_SHEET_MAX_AGE_DAYS")
 	lending_bank_statement_max_age_days: int = Field(default=60, env="LENDING_BANK_STATEMENT_MAX_AGE_DAYS")
+	# R1 1.7 gap fix (client answer Q2/Q5-Q8): draft "fit not confirmed" packages (a lender fits once a missing fact
+	# is known). False = clear fits only, and open unsubmitted possible-fit drafts are retired by the next screen.
+	lending_secondary_draft_possible: bool = Field(default=True, env="LENDING_SECONDARY_DRAFT_POSSIBLE")
+	# JSON {"<lender_key>": [{"code": "...", "label": "..."}]} replacing that lender's document checklist
+	# (config/lending_closing.LENDER_CHECKLISTS); empty = the code lists; bad JSON = the code lists + a warning.
+	lending_lender_checklists_json: str = Field(default="", env="LENDING_LENDER_CHECKLISTS_JSON")
 	# Chase texts carry the upload link. Off until the 10DLC campaign declares embedded links (the same condition as
 	# LENDING_TEXT_BACK_BOOKING_LINK_ENABLED); off = the request and reminders go by email, or to Cora's inbox as
 	# "call them" when there is no email.

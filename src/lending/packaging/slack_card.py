@@ -13,7 +13,7 @@ from typing import Any, Callable, ContextManager, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from config.lending_closing import DOCUMENT_TYPES
+from src.lending.closing.checklists import document_types
 from config.lending_packaging import (
     ACTION_DISMISS,
     ACTION_IDS,
@@ -81,8 +81,9 @@ def _fit_text(fit: dict) -> str:
 
 def _docs_text(result: CompileResult) -> str:
     lines = []
+    types = document_types()
     for doc in result.verdict.per_doc:
-        label = DOCUMENT_TYPES.get(doc.item_code or "", "untyped")
+        label = types.get(doc.item_code or "", "untyped")
         note = " (override)" if doc.overridden else ""
         why = f": {'; '.join(doc.reasons)}" if doc.reasons else ""
         lines.append(f"{_OUTCOME_MARK[doc.outcome]} #{doc.upload_id} {label}{note}{why}")
@@ -236,7 +237,7 @@ def override_view(meta: dict) -> dict:
 
 def tag_view(meta: dict) -> dict:
     options = [{"text": {"type": "plain_text", "text": label[:75]}, "value": code}
-               for code, label in DOCUMENT_TYPES.items()]
+               for code, label in document_types().items()]
     return _modal(TAG_CALLBACK_ID, "Document type", meta, {
         "type": "input", "block_id": "type_b", "label": {"type": "plain_text", "text": "What is this document?"},
         "element": {"type": "static_select", "action_id": "v", "options": options}})
@@ -294,7 +295,7 @@ def handle_submission(payload: dict, client: Any, run_later: Scheduler, *, appro
     value = _field((view.get("state") or {}).get("values") or {}, block)
     if not value:
         return {"response_action": "errors", "errors": {block: "Required."}}
-    if form == TAG_CALLBACK_ID and value not in DOCUMENT_TYPES:
+    if form == TAG_CALLBACK_ID and value not in document_types():
         return {"response_action": "errors", "errors": {block: "Pick a document type from the list."}}
     meta = json.loads(view.get("private_metadata") or "{}")
     if form == REPLACE_CALLBACK_ID and value not in {f"{t}:{u}" for t, u in meta.get("c") or []}:
@@ -320,7 +321,7 @@ def _apply_form(client: Any, form: str, meta: dict, value: str, user: str,
                 note = f":arrows_counterclockwise: #{meta.get('u')} replaced by #{by_id} (<@{user}>)."
             else:
                 actions.tag_document_type(db, int(meta.get("u") or 0), value, actor=actor)
-                note = f":label: #{meta.get('u')} tagged {DOCUMENT_TYPES[value]} by <@{user}>."
+                note = f":label: #{meta.get('u')} tagged {document_types()[value]} by <@{user}>."
             refresh_card(client, db, package_id, note, today)
     except actions.ActionRefused as refused:
         logger.info("[packaging] form refused: %s", refused)

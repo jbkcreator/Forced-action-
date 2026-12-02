@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from config.lender_matrix import LENDER_MATRIX
-from config.lending_closing import LENDER_CHECKLISTS
+from src.lending.closing.checklists import current_checklists
 from config.lending_packaging import DEAL_FACTS_TEMPLATE, DEAL_FACTS_WATERMARK
 from config.settings import get_settings
 from src.lending.audit import deal_ledger
@@ -162,7 +162,7 @@ def build_checklist(lender_key: str, verdict: Verdict) -> list[dict]:
     """The lender's required items; an item is received when a document of that type passed or was overridden."""
     received = {d.item_code for d in verdict.per_doc if d.counts_as_received}
     return [{"item_code": item.code, "label": item.label, "received": item.code in received}
-            for item in LENDER_CHECKLISTS.get(lender_key, ())]
+            for item in current_checklists().get(lender_key, ())]
 
 
 def status_for(verdict: Verdict, box_confirmed: bool, fit_confirmed: bool = True) -> str:

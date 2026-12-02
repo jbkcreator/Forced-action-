@@ -34,7 +34,8 @@ _PENDING_REFRESH = text("""
      ORDER BY id
 """)
 _CLEAR_REFRESH = text("UPDATE lending.lender_packages SET card_refresh_pending = false WHERE id = :id")
-RETIRED_NOTE = ":wastebasket: Retired by the morning screen: this lender no longer fits the file."
+RETIRED_NOTE = (":wastebasket: Retired by the morning screen: this lender no longer fits the file, or \"fit not confirmed\" "
+                "drafts are switched off (LENDING_SECONDARY_DRAFT_POSSIBLE).")
 
 
 def run(*, dry_run: bool = False) -> int:
