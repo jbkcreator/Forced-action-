@@ -29,6 +29,12 @@ IMPORT_RUN_INTERVAL_MINUTES = 15
 # search page of at most RECENT_CALLERS_LIMIT conversations per run, looking back INBOUND_LOOKBACK_HOURS.
 INBOUND_LOOKBACK_HOURS = 48
 RECENT_CALLERS_LIMIT = 100
+# R1 1.6 G2: David's own outbound GHL calls, every lead type (LENDING_GHL_CALL_IMPORT_DAVID_ENABLED). Each run walks
+# the GHL conversations active in the last DAVID_IMPORT_LOOKBACK_HOURS, newest first, at most
+# DAVID_IMPORT_CONTACT_LIMIT of them (one call-message read each), and stores the outbound calls whose userId is
+# LENDING_DAVID_GHL_USER_ID. Same ghl:<message id> key, so a call also found by the lead scope is stored once.
+DAVID_IMPORT_LOOKBACK_HOURS = 24
+DAVID_IMPORT_CONTACT_LIMIT = 100
 # Recording links on GHL calls: each run asks GHL whether a stored call has a recording (one request per call,
 # newest first, at most RECORDING_CHECK_LIMIT per run; older rows are filled in by later runs). A call with no
 # reported talk time is checked, and a "no recording" answer is final, only once the call is

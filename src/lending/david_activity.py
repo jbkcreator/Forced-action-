@@ -133,6 +133,14 @@ def conversations_since(get: Get, base: str, headers: Mapping[str, str], locatio
                         start: datetime) -> Iterator[str]:
     """Ids of the conversations whose last message is at or after ``start``, newest first, each once (a page
     boundary on a shared timestamp can return a conversation twice)."""
+    for conversation in recent_conversations(get, base, headers, location_id, start):
+        yield conversation["id"]
+
+
+def recent_conversations(get: Get, base: str, headers: Mapping[str, str], location_id: str,
+                         start: datetime) -> Iterator[Mapping[str, Any]]:
+    """The conversations (as GHL returns them: ``id``, ``contactId``, ``phone``, ``lastMessageDate``, ...) whose
+    last message is at or after ``start``, newest first, each once. Raises on an HTTP error."""
     start_ms = int(start.timestamp() * 1000)
     cursor: Optional[int] = None
     seen: set[str] = set()
@@ -148,7 +156,7 @@ def conversations_since(get: Get, base: str, headers: Mapping[str, str], locatio
                 return
             if conversation["id"] not in seen:
                 seen.add(conversation["id"])
-                yield conversation["id"]
+                yield conversation
         last_on_page = _conversation_ms(page[-1]) if page else None
         if len(page) < CONVERSATION_PAGE_SIZE or last_on_page is None or last_on_page == cursor:
             return

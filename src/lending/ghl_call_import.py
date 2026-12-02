@@ -35,6 +35,12 @@ Callers who are not leads (Q66): the import also lists the GHL conversations who
 INBOUND_LOOKBACK_HOURS, one search page) and stores those callers' INBOUND calls only, so an outbound call to a
 non-lead is never counted as a follow-up attempt.
 
+David's calls (R1 1.6 G2, LENDING_GHL_CALL_IMPORT_DAVID_ENABLED and LENDING_DAVID_GHL_USER_ID): David now dials every
+lead type from GHL, and the lead slice above covers LendingFlow and website leads only. A second scope
+(:func:`import_user_calls`) walks the conversations active in the last DAVID_IMPORT_LOOKBACK_HOURS, newest first, at
+most DAVID_IMPORT_CONTACT_LIMIT per run, and stores the OUTBOUND calls whose ``userId`` is his, with the same key and
+row shape (a call both scopes see is stored once).
+
 A failed lookup for one contact is logged (class only) and the others carry on. Off until
 LENDING_GHL_CALL_IMPORT_ENABLED=true. Cron, every 15 minutes:
 
@@ -55,6 +61,8 @@ from sqlalchemy import text
 
 from config.lending_followup import (
     CALL_SOURCE_GHL,
+    DAVID_IMPORT_CONTACT_LIMIT,
+    DAVID_IMPORT_LOOKBACK_HOURS,
     GHL_CALL_ID_PREFIX,
     GHL_CALLER_SEAT,
     GHL_CAMPAIGN_TAG,
@@ -85,7 +93,10 @@ logger = logging.getLogger(__name__)
 CallReader = Callable[[str], list[dict[str, Any]]]  # ghl_contact_id -> call messages
 CALL_DIRECTIONS = ("outbound", "inbound")
 INBOUND_ONLY = ("inbound",)
+OUTBOUND_ONLY = ("outbound",)
 RecentCallers = Callable[[datetime], list[tuple[str, str]]]  # since -> [(ghl_contact_id, phone)]
+# (since, limit) -> [(ghl_contact_id, phone, call messages)] for the conversations active since then, newest first
+ConversationCallsReader = Callable[[datetime, int], list[tuple[str, str, list[dict[str, Any]]]]]
 
 # One row per GHL contact: a contact can hold both a LendingFlow and a website lead; calls count from the
 # earliest arrival, and the lead's own normalised phone is the one stored on the call.
@@ -277,6 +288,32 @@ def import_calls(db, read_calls: CallReader, *, now: Optional[datetime] = None,
     return stats
 
 
+def import_user_calls(db, read: ConversationCallsReader, *, user_id: str, now: Optional[datetime] = None,
+                      lookback_hours: int = DAVID_IMPORT_LOOKBACK_HOURS,
+                      limit: int = DAVID_IMPORT_CONTACT_LIMIT) -> ImportStats:
+    """Store the OUTBOUND GHL calls made by GHL user ``user_id`` in the last ``lookback_hours``, any lead type, from
+    at most ``limit`` recent conversations (R1 1.6 G2). Same key and row shape as the lead scope; each contact in its
+    own savepoint. A failed conversation read stores nothing and is counted. Does not commit."""
+    stats = ImportStats()
+    if not user_id:
+        return stats
+    since = (now or datetime.now(timezone.utc)) - timedelta(hours=lookback_hours)
+    try:
+        conversations = read(since, limit)
+    except Exception as exc:  # class only: GHL errors can echo request detail
+        stats.lookup_failures += 1
+        logger.warning("[ghl-call-import] user scope: recent conversations not read (%s)", type(exc).__name__)
+        return stats
+    for contact_id, raw_phone, messages in conversations[:limit]:
+        phone = normalize(raw_phone) if raw_phone else None
+        mine = [m for m in messages if m.get("userId") == user_id]
+        if not phone or not mine:
+            continue
+        stats.contacts += 1
+        _store_contact(db, lambda _contact_id, calls=mine: calls, contact_id, phone, since, stats, OUTBOUND_ONLY)
+    return stats
+
+
 _UNCHECKED_RECORDINGS = text("""
     SELECT id, raw_event->>'message_id' AS message_id, raw_event->>'conversation_id' AS conversation_id,
            raw_event->>'contact_id' AS contact_id, coalesce(call_ended_at, call_started_at) < :settled AS settled
@@ -354,11 +391,14 @@ def main() -> int:
     from config.settings import get_settings
     from src.lending.db import lending_session
     from src.lending.ghl_account import lending_ghl_account
-    from src.lending.ghl_calls import call_messages_reader, recent_callers_reader
+    from src.lending.ghl_calls import (
+        call_messages_reader, recent_callers_reader, recent_conversation_calls_reader,
+    )
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    if not get_settings().lending_ghl_call_import_enabled:
+    settings = get_settings()
+    if not settings.lending_ghl_call_import_enabled:
         logger.info("[ghl-call-import] off (LENDING_GHL_CALL_IMPORT_ENABLED is not true)")
         return 0
     account = lending_ghl_account()
@@ -369,15 +409,20 @@ def main() -> int:
 
     with lending_session() as db:
         stats = import_calls(db, call_messages_reader(account), recent_callers=recent_callers_reader(account))
+        david = ImportStats()
+        if settings.lending_ghl_call_import_david_enabled and settings.lending_david_ghl_user_id.strip():
+            david = import_user_calls(db, recent_conversation_calls_reader(account),
+                                      user_id=settings.lending_david_ghl_user_id.strip())
         # before matching, so a call delivered in this run carries its recording link
         recordings = record_recordings(db, ghl_recording_checker(account),
-                                       app_url=get_settings().lending_ghl_app_url, location_id=account.location_id)
+                                       app_url=settings.lending_ghl_app_url, location_id=account.location_id)
         matched = ghl_disposition_match.attach_pending(db, datetime.now(timezone.utc))
     ghl_disposition_match.deliver_matched(matched)  # after the session's commit: delivery reads the stored outcome
     logger.info("[ghl-call-import] eligible=%d offset=%d contacts=%d other_callers=%d imported=%d updated=%d "
-                "already_recorded=%d lookup_failures=%d recordings=%s", stats.eligible, stats.offset, stats.contacts,
+                "already_recorded=%d lookup_failures=%d recordings=%s david_contacts=%d david_imported=%d "
+                "david_updated=%d david_lookup_failures=%d", stats.eligible, stats.offset, stats.contacts,
                 stats.other_callers, stats.imported, stats.updated, stats.already_recorded, stats.lookup_failures,
-                dict(recordings))
+                dict(recordings), david.contacts, david.imported, david.updated, david.lookup_failures)
     return 0
 
 
