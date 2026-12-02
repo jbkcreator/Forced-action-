@@ -23,8 +23,9 @@ DOORS: tuple[Door, ...] = (
 
 # R1 0.3 gap fix (G6): LendingFlow contacts in GHL vs our leads, business hours only. One GHL search per
 # LF_GAP_EVERY_MINUTES (the result is re-used between); a lead missing for LF_GAP_GRACE_MINUTES is a break.
+LF_GAP_KEY = "lendingflow_gap"
 LF_GAP_EVERY_MINUTES = 15
-LF_GAP_WINDOW_HOURS = 4
+LF_GAP_WINDOW_HOURS = 24  # past the 2 AM heal, so a lead still missing never drops out and reads as recovered
 LF_GAP_GRACE_MINUTES = 10
 
 

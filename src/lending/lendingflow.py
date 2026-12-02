@@ -395,8 +395,10 @@ def _raise_possible_duplicate(db, lead_id: int, vendor_lead_id: str, digest: str
     )
 
 
-def save_lead(db, parsed: ParsedLendingFlowLead, raw_payload: Any, *, now: Optional[datetime] = None) -> SaveResult:
-    """Insert the lead, or record a duplicate. A duplicate is detected before anything else is written,
+def save_lead(db, parsed: ParsedLendingFlowLead, raw_payload: Any, *, now: Optional[datetime] = None,
+              received_at: Optional[datetime] = None) -> SaveResult:
+    """Insert the lead, or record a duplicate. ``received_at`` (default ``now``) is the lead's arrival: the 2 AM
+    reconcile passes the GHL arrival time of a lead whose forward failed. A duplicate is detected before anything else is written,
     so it never touches lending.contacts. The two UNIQUE indexes still decide a concurrent race: the
     losing insert does nothing and is recorded as a duplicate. The caller commits."""
     now = now or datetime.now(timezone.utc)
@@ -413,7 +415,7 @@ def save_lead(db, parsed: ParsedLendingFlowLead, raw_payload: Any, *, now: Optio
     contact_id = _upsert_contact(db, parsed.phone, parsed.email)
     reason = _suppression_reason(db, parsed.phone, parsed.email)
     row = db.execute(text(_INSERT_LEAD), {
-        "vendor": parsed.vendor_lead_id, "hash": digest, "contact": contact_id, "now": now,
+        "vendor": parsed.vendor_lead_id, "hash": digest, "contact": contact_id, "now": received_at or now,
         "first": parsed.first_name, "last": parsed.last_name, "phone": parsed.phone, "email": parsed.email,
         "band": parsed.credit_band, "fico": parsed.credit_band_min_fico, "amount": parsed.loan_amount,
         "ltype": parsed.loan_type, "state": parsed.property_state, "addr": parsed.property_address,

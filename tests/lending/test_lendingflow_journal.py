@@ -42,7 +42,7 @@ class FakeLeads:
         self.error: Exception | None = None
         self.suppress = False
 
-    def save_lead(self, db, parsed, raw_payload, *, now=None):
+    def save_lead(self, db, parsed, raw_payload, *, now=None, received_at=None):
         if self.error is not None:
             raise self.error
         digest = dedupe_hash(parsed.phone, parsed.email)

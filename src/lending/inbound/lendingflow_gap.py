@@ -52,7 +52,7 @@ def parse_time(value: Any) -> Optional[datetime]:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return moment if moment.tzinfo else None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)  # GHL times are UTC
 
 
 def _single_attempt(method: str, url: str, **kwargs: Any) -> requests.Response:
@@ -108,13 +108,14 @@ def known_keys(db, leads: Sequence[GhlLead]) -> tuple[set[str], set[str]]:
     ids = [lead.contact_id for lead in leads] or [""]
     phones = [lead.phone for lead in leads if lead.phone] or [""]
     rows = db.execute(_KNOWN, {"ids": ids, "phones": phones}).all()
-    return {r[0] for r in rows if r[0]}, {normalize(r[1] or "") for r in rows if r[1]}
+    return {r[0] for r in rows if r[0]}, {r[1] for r in rows if r[1]}  # phones are stored normalized
 
 
 def missing(leads: Iterable[GhlLead], known_ids: set[str], known_phones: set[str]) -> list[GhlLead]:
-    """Contacts with no lead by GHL contact id or by phone (a phone match is a resend, never a new lead)."""
+    """Contacts with no lead by GHL contact id or by phone (a phone match is a resend, never a new lead). A contact
+    without a usable US phone is left out: intake refuses it, so it would fail (or alert) on every run."""
     return [lead for lead in leads
-            if lead.contact_id not in known_ids and not (lead.phone and lead.phone in known_phones)]
+            if lead.phone and lead.contact_id not in known_ids and lead.phone not in known_phones]
 
 
 def field_map(raw: Optional[str]) -> dict[str, str]:

@@ -60,7 +60,7 @@ def test_reader_raises_a_safe_error_on_http_failure():
 
 
 def test_missing_skips_leads_we_hold_by_contact_id_or_phone():
-    leads = [lead("c1", PHONE_A, NOW), lead("c2", PHONE_B, NOW), lead("c3", None, NOW)]
+    leads = [lead("c1", PHONE_A, NOW), lead("c2", PHONE_B, NOW), lead("c3", "+18135550149", NOW), lead("c4", None, NOW)]
     assert [l.contact_id for l in gap.missing(leads, {"c1"}, {PHONE_B})] == ["c3"]
 
 
@@ -81,7 +81,7 @@ def test_a_bad_field_map_means_standard_fields_only(raw):
 
 def test_the_journal_handler_keeps_the_ghl_arrival_time(monkeypatch):
     seen = {}
-    monkeypatch.setattr(lf_inbound, "save_lead", lambda db, parsed, raw, now=None: seen.setdefault("now", now))
+    monkeypatch.setattr(lf_inbound, "save_lead", lambda db, parsed, raw, received_at=None: seen.setdefault("now", received_at))
     lf_inbound.handle_lead(None, {"phone": PHONE_A, RECONCILE_KEY: {"received_at": NOW.isoformat()}})
     assert seen["now"] == NOW
     seen.clear()
@@ -111,9 +111,9 @@ def test_slot_heals_only_missing_leads_and_notes_the_delay():
     slot = _slot(_Ghl([contact("c1", PHONE_A, added), contact("c2", PHONE_B, added)]),
                  known=({"c2"}, set()), ingested=ingested)
     report = reconcile.run_slot(slot, NOW - timedelta(hours=48), dry_run=False)
-    assert (report.found, report.healed, report.notes) == (1, 1, ["GHL contact c1 saved, 14.0 h late"])
+    assert (report.found, report.healed, report.notes) == (1, 1, ["lead GHL contact c1 saved, 14.0 h late"])
     assert ingested[0]["phone"] == PHONE_A
-    assert "    - GHL contact c1 saved, 14.0 h late" in reconcile.format_summary([report], hours=48)
+    assert "    - lead GHL contact c1 saved, 14.0 h late" in reconcile.format_summary([report], hours=48)
 
 
 def test_slot_dry_run_heals_nothing():
@@ -169,3 +169,13 @@ def test_daemon_skips_the_gap_check_off_hours_or_unconfigured(gap_calls):
     assert daemon._lendingflow_gap(night, SimpleNamespace(lending_reconcile_lf_ghl_tag="t")) is None
     assert daemon._lendingflow_gap(NOW, SimpleNamespace(lending_reconcile_lf_ghl_tag="")) is None
     assert gap_calls == []
+
+
+def test_a_naive_ghl_time_is_read_as_utc():
+    assert gap.parse_time("2026-12-02T16:00:00") == NOW
+
+
+def test_the_receiver_drops_a_reconcile_block_from_a_delivered_body():
+    from src.lending import lendingflow_webhook
+    import inspect
+    assert "payload.pop(RECONCILE_KEY, None)" in inspect.getsource(lendingflow_webhook.receive_lendingflow_lead)

@@ -266,7 +266,10 @@ class GhlLendingFlowSlot:
             raise ReconcileError("lendingflow_lead handler failed (saved for retry)")
         added = lf_gap.reconcile_received_at(payload)
         late = f", {(self._now() - added).total_seconds() / 3600:.1f} h late" if added else ""
-        return f"GHL contact {payload[lf_gap.RECONCILE_KEY]['ghl_contact_id']} saved{late}"
+        value = getattr(result, "value", None)
+        lead = getattr(value, "lead_uuid", None) or f"GHL contact {payload[lf_gap.RECONCILE_KEY]['ghl_contact_id']}"
+        created = result.outcome == "processed" and getattr(value, "created", True)
+        return f"lead {lead} {'saved' if created else 'already held'}{late}"
 
 
 def _pipeline_ids() -> list[str]:
