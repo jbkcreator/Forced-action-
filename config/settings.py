@@ -965,6 +965,7 @@ class AppSettings(BaseSettings):
 	lending_morning_drafts_enabled: bool = Field(default=False, env="LENDING_MORNING_DRAFTS_ENABLED")  # approval cards only, never auto-sent
 	lending_morning_list_size: int = Field(default=50, env="LENDING_MORNING_LIST_SIZE")
 	lending_morning_list_lead_days: int = Field(default=14, env="LENDING_MORNING_LIST_LEAD_DAYS")
+	lending_fee_ranking_enabled: bool = Field(default=False, env="LENDING_FEE_RANKING_ENABLED")  # R1 1.3 G2c: list shown by expected fee per Josh hour (labelled estimates); off = tier order
 	lending_david_slack_user_id: str = Field(default="", env="LENDING_DAVID_SLACK_USER_ID")  # @-mentioned on David's block
 	# R1 1.3 Clay gap lookups (FA workspace routines; key CLAY_API_KEY). Cap 0 = no lookups until the client sets a budget.
 	lending_clay_api_base: str = Field(default="https://api.clay.com/public/v0", env="LENDING_CLAY_API_BASE")

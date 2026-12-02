@@ -27,6 +27,7 @@ from src.lending.dispositions import contact_view_url
 from src.lending.lead_arrival_alert import ghl_contact_url
 from src.lending.borrower_score import facts_from_lendingflow_lead, facts_from_web_lead, score_borrower
 from src.lending.morning_list.items import ListItem
+from src.lending.morning_list.money import money_product
 from src.lending.morning_list.time import ET, et_day_start
 from src.services.phone_utils import normalize
 
@@ -168,8 +169,8 @@ def read_active_deals(db: Session, now: datetime) -> list[ListItem]:
             ref=f"loan:{row['id']}", reason=ACTIVE_DEAL,
             name=_name(row["borrower_first_name"], row["borrower_last_name"]),
             phone=normalize(row["borrower_phone"]) if row["borrower_phone"] else None, line_type=None,
-            email=row["borrower_email"],
-            sort_key=(ACTIVE_STAGES_LATEST_FIRST.index(stage), -_days(since, now)),
+            email=row["borrower_email"], loan_amount=row["loan_amount"], product=money_product(row["product"]),
+            stage=stage, sort_key=(ACTIVE_STAGES_LATEST_FIRST.index(stage), -_days(since, now)),
             brief=_brief(f"{stage.replace('_', ' ').capitalize()}, {_days(since, now)} days in stage",
                          str(row["product"]).replace("_", " ") if row["product"] else None,
                          _money(row["loan_amount"]), row["property_city"])))
@@ -218,6 +219,7 @@ def read_warm_leads(db: Session, now: datetime, *, lead_days: int) -> list[ListI
         items.append(ListItem(
             ref=f"lf:{row['id']}", reason=NEW_WARM_LEAD, name=_name(row["first_name"], row["last_name"]),
             phone=normalize(row["phone"]), line_type=None, email=row["email"], received_at=received,
+            loan_amount=row["loan_amount"], product=money_product(row["loan_type"]),
             sort_key=(-score, -(received.timestamp() if received else 0)),
             brief=_brief(row["loan_type"], row["loan_amount_range"] or _money(row["loan_amount"]),
                          row["property_city"], _fit_text(row["fit"]),
@@ -229,6 +231,7 @@ def read_warm_leads(db: Session, now: datetime, *, lead_days: int) -> list[ListI
         items.append(ListItem(
             ref=f"web:{row['id']}", reason=NEW_WARM_LEAD, name=row["name"], phone=normalize(row["phone"]),
             line_type=None, email=row["email"], received_at=received,
+            loan_amount=row["loan_amount"], product=money_product(row["deal_type"]),
             sort_key=(-score, -(received.timestamp() if received else 0)),
             brief=_brief(row["deal_type"], _money(row["loan_amount"]), place,
                          f"credit {row['credit_band']}" if row["credit_band"] else None,
@@ -252,6 +255,7 @@ def read_cold_top(db: Session, *, limit: int) -> list[ListItem]:
             ref=f"dlr:{row['id']}", reason=COLD_TOP, name=row["borrower_name"] or None,
             entity_name=row["entity_name"], phone=normalize(row["phone"]), line_type="mobile",
             property_address=row["property_address"], group=pool.replace("_", " ").capitalize(),
+            loan_amount=row["estimated_loan_value"],
             sort_key=(DIAL_ORDER.index(pool), row["id"]),
             brief=_brief(pool.replace("_", " "), row["entity_name"] if row["borrower_name"] else None,
                          _city(row["property_address"]), _money(row["estimated_loan_value"]))))

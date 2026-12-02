@@ -207,6 +207,12 @@ def _loan_type(value: Optional[str]) -> Optional[str]:
     return loan_type.value if loan_type else None
 
 
+def loan_type_code(value: Optional[str]) -> Optional[str]:
+    """The lender-box loan type (``LoanType`` value) for a loan type in any spelling LendingFlow, the website form or
+    a partner file uses ("Fix and Flip", "flip", "DSCR"), else None (the morning list's money model reuses it)."""
+    return _loan_type(value)
+
+
 def _parse_time(value: Any) -> Optional[datetime]:
     if not value:
         return None

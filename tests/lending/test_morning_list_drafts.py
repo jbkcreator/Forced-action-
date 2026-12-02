@@ -180,6 +180,7 @@ def _drafts_world():
 
     settings = SimpleNamespace(lending_morning_list_enabled=True, lending_morning_drafts_enabled=True,
                                lending_morning_digest_time="07:47", lending_morning_list_size=50,
+                               lending_fee_ranking_enabled=False,
                                lending_morning_list_lead_days=14, lending_david_slack_user_id="",
                                lending_ghl_app_url="", lending_ghl_location_id="")
     return eng, Gate(), settings

@@ -1,7 +1,8 @@
 """R1 1.3 morning list ("Today's list" in Cora's morning digest): reason codes, owners, tiers and limits.
 
-Decisions: release1-task/1.3-GRILL-DECISIONS.md. Ranking is the fixed tier order below, not expected fee
-(config/lending_money_model.py stays unused until the client gives the numbers).
+Decisions: release1-task/1.3-GRILL-DECISIONS.md. The list's items are chosen in the fixed tier order below. With
+LENDING_FEE_RANKING_ENABLED (G2c, default off) the chosen items below the pinned stuck/active deals are shown by
+expected fee per Josh hour (config/lending_money_model.py), labelled as estimates while any input is one.
 """
 from __future__ import annotations
 
@@ -59,6 +60,11 @@ ACTIVE_STAGES_LATEST_FIRST: tuple[str, ...] = (
 )
 
 BRIEF_MAX_CHARS = 160
+
+# G2c fee ranking: these stay on top in tier order; the rest are shown by expected fee per Josh hour.
+FEE_PINNED = frozenset({CLOSING_BLOCKER, ACTIVE_DEAL})
+FEE_RANKED_ESTIMATED = "Ranked by estimated fee (estimates, waiting on client confirmation)"
+FEE_RANKED_MEASURED = "Ranked by expected fee per Josh hour"
 
 # Template fallback when the LLM draft fails or quotes a number (D18). No rates, points, fees or amounts.
 FALLBACK_SMS = ("Hi {first_name}, this is Josh with Next Deal Lending. Following up on your loan request: "

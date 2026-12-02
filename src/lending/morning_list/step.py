@@ -66,6 +66,7 @@ def _stuck_deals(db: Session, now: datetime):
 def list_config(settings: AppSettings) -> MorningListConfig:
     return MorningListConfig(size=settings.lending_morning_list_size, lead_days=settings.lending_morning_list_lead_days,
                              david_user_id=settings.lending_david_slack_user_id, stuck_deals=_stuck_deals,
+                             fee_ranking=settings.lending_fee_ranking_enabled,
                              links=LinkConfig(ghl_app_url=settings.lending_ghl_app_url,
                                               ghl_location_id=settings.lending_ghl_location_id or ""))
 

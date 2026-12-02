@@ -28,7 +28,9 @@ R1 1.3 (``LENDING_MORNING_LIST_ENABLED``, ``MorningListConfig``): "Today's list"
 today's-calls sections (confirmation calls stay under "Needs your action") with one ranked list of up to 50 items in a Josh block and a David block
 (``src/lending/morning_list``). David's full list goes in thread replies stored in ``thread_pending`` with the post;
 each sweep posts what Slack has not yet accepted, in order, so a refused reply is retried without repeats.
-``on_listed`` receives the posted items after the commit, for the morning drafts.
+``on_listed`` receives the posted items after the commit, for the morning drafts. With ``fee_ranking``
+(LENDING_FEE_RANKING_ENABLED, G2c) the list below the stuck/active deals is shown by expected fee per Josh hour and a
+"Today's list" line says it is ranked by estimated fee while any input is an estimate.
 """
 from __future__ import annotations
 
@@ -47,7 +49,9 @@ from sqlalchemy.orm import Session
 from packages.agent_core.briefing import BriefSection, render_brief_blocks
 from packages.agent_core.chatport import ChatPort
 from src.lending.cora_inbox import slack_safe
-from src.lending.morning_list.items import ListItem, build, render_main, render_thread
+from config.lending_morning_list import FEE_RANKED_ESTIMATED, FEE_RANKED_MEASURED
+from src.lending.morning_list.items import ListItem, build, rank_by_fee, render_main, render_thread
+from src.lending.morning_list.money import fee_of
 from src.lending.morning_list.read import LinkConfig, read_candidates
 from src.lending.shadow import store as shadow_store
 from src.lending.shadow.registry import BASELINE_CLASS
@@ -165,7 +169,8 @@ class DigestData:
     standing_sends: list[Any] = field(default_factory=list)  # P1.4 tracker rows (TemplateStats)
     today_list: Optional[list[ListItem]] = None  # R1 1.3: None while the list is off
     david_user_id: str = ""
-    shadow_sections: list[str] = field(default_factory=list)  # R1 0.9: one Slack text per class in shadow mode
+    shadow_sections: list[str] = field(default_factory=list)
+    ranking_note: str = ""  # R1 1.3 G2c: set while the list is ranked by fee  # R1 0.9: one Slack text per class in shadow mode
 
 
 @dataclass(frozen=True)
@@ -177,6 +182,7 @@ class MorningListConfig:
     david_user_id: str
     stuck_deals: Callable[[Session, datetime], Sequence[Any]]
     links: LinkConfig = LinkConfig()
+    fee_ranking: bool = False  # LENDING_FEE_RANKING_ENABLED (G2c)
 
 
 def _rows(db: Session, statement, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -273,11 +279,15 @@ def gather(db: Session, day: date, now: datetime, *, halted: bool, halt_reason: 
     standing = _section(db, "standing sends tracker", lambda: template_stats(db), [], missing)
     shadow = _section(db, "shadow mode", lambda: shadow_sections(db, day), [], missing)
     today_list = None
+    ranking_note = ""
     if morning_list is not None:
         candidates, unread = read_candidates(db, now, lead_days=morning_list.lead_days, size=morning_list.size,
                                              stuck_deals=morning_list.stuck_deals, links=morning_list.links)
         missing.extend(unread)
         today_list = build(candidates, size=morning_list.size)
+        if morning_list.fee_ranking:
+            today_list, estimated = rank_by_fee(today_list, fee_of(db, now))
+            ranking_note = FEE_RANKED_ESTIMATED if estimated else FEE_RANKED_MEASURED
     return DigestData(
         halted=halted, halt_reason=halt_reason,
         pending_drafts=drafts, pending_total=_total(drafts),
@@ -288,7 +298,7 @@ def gather(db: Session, day: date, now: datetime, *, halted: bool, halt_reason: 
         held_files=int(hold["held"] or 0), exhausted_files=int(hold["exhausted"] or 0),
         standing_sends=standing, today_list=today_list,
         david_user_id=morning_list.david_user_id if morning_list is not None else "",
-        shadow_sections=shadow,
+        shadow_sections=shadow, ranking_note=ranking_note,
     )
 
 
@@ -412,7 +422,8 @@ def render(day: date, data: DigestData, *, now: Optional[datetime] = None,
     queues = [f"• {slack_safe(str(q['campaign']).replace('_', ' ').capitalize())}: {_plural(int(q['contacts']), 'contact')}"
               for q in data.dialer_queues]
     if data.today_list is not None:
-        work = render_main(data.today_list, david_user_id=data.david_user_id)
+        work = ([BriefSection("Today's list", [data.ranking_note])] if data.ranking_note else []) + render_main(
+            data.today_list, david_user_id=data.david_user_id)
     else:
         work = [BriefSection(f"New leads, last 24 hours: {data.new_leads_total + data.web_leads}", _lead_lines(data),
                              "No new leads."),
