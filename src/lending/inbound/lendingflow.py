@@ -30,8 +30,11 @@ def dedup_key(parsed: ParsedLendingFlowLead) -> str:
 
 
 def handle_lead(db, raw: dict[str, Any]) -> SaveResult:
-    """Journal handler (also the 5-minute replay): idempotent, ``save_lead`` dedupes on vendor id / phone+email."""
-    return save_lead(db, parse_lendingflow(raw), raw)
+    """Journal handler (also the 5-minute replay): idempotent, ``save_lead`` dedupes on vendor id / phone+email.
+    A body rebuilt by the reconcile keeps its GHL arrival time (gap grill G5)."""
+    from src.lending.inbound.lendingflow_gap import reconcile_received_at
+
+    return save_lead(db, parse_lendingflow(raw), raw, received_at=reconcile_received_at(raw))
 
 
 journal.register_source(SOURCE, handle_lead, label=LABEL, resend_hint=RESEND_HINT)

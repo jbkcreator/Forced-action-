@@ -22,7 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from sqlalchemy.orm import Session
 
 from config.lending_fallbacks import FEED_LENDINGFLOW_INBOUND
-from config.lending_lendingflow import MAX_BODY_BYTES
+from config.lending_lendingflow import MAX_BODY_BYTES, RECONCILE_KEY
 from config.settings import get_settings
 from src.lending.db import get_lending_db
 from config.lending_speed_to_lead import SOURCE_LENDINGFLOW
@@ -86,6 +86,8 @@ async def receive_lendingflow_lead(
     except (ValueError, UnicodeDecodeError):
         logger.warning("[lendingflow] rejected payload: not JSON")
         raise HTTPException(status_code=400, detail=INVALID_PAYLOAD) from None
+    if isinstance(payload, dict):
+        payload.pop(RECONCILE_KEY, None)  # only the 2 AM reconcile may give a lead its GHL arrival time
     try:
         parsed = parse_lendingflow(payload)
     except ParseError as exc:

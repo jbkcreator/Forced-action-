@@ -16,6 +16,12 @@ MISSING_LEAD_ID_PREFIX = "missing:"
 # any field holding it (any case, surrounding spaces ignored) is read as missing.
 NULL_TEXT_VALUES = frozenset({"null", "undefined"})
 
+# R1 0.5 gap fix: a body rebuilt from a GHL contact by the reconcile carries this block (GHL contact id + its GHL
+# dateAdded); save_lead takes that time as the arrival, so the 24 h intro hold and alarm rules see the real age.
+RECONCILE_KEY = "_reconcile"
+RECONCILE_SEARCH_PAGE_SIZE = 100
+RECONCILE_SEARCH_MAX_PAGES = 20
+
 
 def is_missing_lead_id(vendor_lead_id: str) -> bool:
     """True for a lead stored without a LendingFlow lead id (its vendor id was made up from phone + email)."""

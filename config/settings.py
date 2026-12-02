@@ -1155,6 +1155,11 @@ class AppSettings(BaseSettings):
 	# last 24 h that our current stage lacks are fed through the ghl_stage journal handler. Pipeline ids comma-separated; unset = GHL slot fails
 	lending_reconcile_enabled: bool = Field(default=False, env="LENDING_RECONCILE_ENABLED")
 	lending_reconcile_ghl_pipeline_ids: str = Field(default="", env="LENDING_RECONCILE_GHL_PIPELINE_IDS")
+	# R1 0.5/0.3 gap fix: the GHL tag only LendingFlow leads carry (the intake workflow trigger, client Q36). Empty = the
+	# LendingFlow reconcile slot says "not configured" and the watchdog gap check is off.
+	lending_reconcile_lf_ghl_tag: str = Field(default="", env="LENDING_RECONCILE_LF_GHL_TAG")
+	# JSON {intake body key: GHL custom field id}, e.g. {"loan_amount": "abc123", "lead_id": "def456"}; empty = standard fields only.
+	lending_reconcile_lf_field_map: str = Field(default="", env="LENDING_RECONCILE_LF_FIELD_MAP")
 	# Morning BatchDialer load of the PropertyRadar pool the bridge stages (src/tasks/lending_pr_dialer_autoload.py,
 	# 09:xx and 12:xx ET): only phones not already loaded. The cap is Tracerfy do-not-call credits per ET day (a phone with a
 	# fresh check costs nothing); 0 = only phones already checked are loaded

@@ -14,7 +14,7 @@ import signal
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 
@@ -22,11 +22,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from config.settings import AppSettings, get_settings
-from config.lending_watchdog import DOORS, Door
+from config.lending_watchdog import DOORS, LF_GAP_EVERY_MINUTES, Door
 from src.lending.watchdog.collectors import (
     db_observations,
     door_observations,
     health_observation,
+    lendingflow_gap_observation,
     unit_observations,
 )
 from src.lending.watchdog.notify import deliver
@@ -36,6 +37,7 @@ from src.lending.watchdog.rules import (
     Observation,
     WatchdogConfig,
     evaluate,
+    is_business_time,
     load_state,
     save_state,
 )
@@ -226,6 +228,29 @@ def _db_observations_with_deadline(now: datetime, cfg: WatchdogConfig) -> list[O
     return [Observation("database", False, detail)]
 
 
+_lf_gap_cache: Optional[tuple[datetime, Observation]] = None
+
+
+def _lendingflow_gap(now: datetime, settings: AppSettings) -> Optional[Observation]:
+    """R1 0.3 gap fix (G6): business hours only, off while LENDING_RECONCILE_LF_GHL_TAG is unset. GHL is asked at
+    most every LF_GAP_EVERY_MINUTES; the last answer is re-used in between so the fail-poll streak still counts."""
+    global _lf_gap_cache
+    tag = settings.lending_reconcile_lf_ghl_tag.strip()
+    if not tag or not is_business_time(now):
+        _lf_gap_cache = None
+        return None
+    if _lf_gap_cache and now - _lf_gap_cache[0] < timedelta(minutes=LF_GAP_EVERY_MINUTES):
+        return _lf_gap_cache[1]
+    from src.lending.ghl_account import lending_ghl_account
+
+    account = lending_ghl_account()
+    if account is None:
+        return None
+    observation = lendingflow_gap_observation(now, account=account, tag=tag, session_factory=_timed_session)
+    _lf_gap_cache = (now, observation)
+    return observation
+
+
 def run_cycle(*, now: Optional[datetime] = None, dry_run: bool = False) -> list[Alert]:
     settings = get_settings()
     if not settings.lending_watchdog_enabled and not dry_run:
@@ -240,6 +265,9 @@ def run_cycle(*, now: Optional[datetime] = None, dry_run: bool = False) -> list[
     if health.ok:
         observations.extend(door_observations(cfg.public_base_url, selected_doors(settings)))
     observations.extend(_db_observations_with_deadline(now, cfg))
+    gap = _lendingflow_gap(now, settings)
+    if gap is not None:
+        observations.append(gap)
 
     path = Path(settings.lending_watchdog_state_path)
     old_state = _memory_state if _memory_state is not None else load_state(path)

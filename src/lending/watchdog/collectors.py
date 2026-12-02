@@ -12,7 +12,9 @@ import requests
 from sqlalchemy import bindparam, text
 
 from config.lending_reply_agent import REPLY_SLA_BUSINESS_MINUTES
-from config.lending_watchdog import DOORS, Door
+from config.lending_watchdog import DOORS, LF_GAP_KEY, Door
+from src.lending.ghl_account import GhlAccount
+from src.lending.inbound.lendingflow_gap import GhlLead
 from src.lending.watchdog.rules import Observation, WatchdogConfig, is_business_time
 from src.tasks.lending_reply_sla import ANSWERABLE_KINDS, business_minutes
 
@@ -189,3 +191,41 @@ def db_observations(
     except Exception as exc:
         logger.warning("[watchdog] database checks failed (%s)", type(exc).__name__)
         return [Observation("database", False, type(exc).__name__)]
+
+
+def lendingflow_gap_decision(leads: Sequence[GhlLead], known_ids: set[str], known_phones: set[str],
+                             now: datetime) -> Observation:
+    """R1 0.3 gap fix (G6): a LendingFlow lead GHL has held for LF_GAP_GRACE_MINUTES that we do not have = the GHL
+    intake forward is broken. Proof of a break on any day, with any volume (never a "feed is quiet" alert)."""
+    from config.lending_watchdog import LF_GAP_GRACE_MINUTES
+    from src.lending.inbound.lendingflow_gap import missing
+
+    grace = timedelta(minutes=LF_GAP_GRACE_MINUTES)
+    late = [lead for lead in missing(leads, known_ids, known_phones)
+            if lead.added_at is not None and now - lead.added_at >= grace]
+    if late:
+        return Observation(LF_GAP_KEY, False, f"{len(late)} LendingFlow leads in GHL not in our records")
+    return Observation(LF_GAP_KEY, True, f"{len(leads)} LendingFlow leads in GHL, all received")
+
+
+def lendingflow_gap_observation(
+    now: datetime, *, account: GhlAccount, tag: str, session_factory: Callable[[], ContextManager],
+    request: Optional[Callable[..., Any]] = None,
+) -> Observation:
+    """One GHL contact search over the last LF_GAP_WINDOW_HOURS, then one DB read. A GHL or DB read error is
+    inconclusive (a GHL outage is not a LendingFlow break, and it must not close an open incident either)."""
+    from config.lending_watchdog import LF_GAP_WINDOW_HOURS
+    from src.lending.inbound.lendingflow_gap import GapReadError, GhlLendingFlowReader, known_keys
+
+    try:
+        leads = GhlLendingFlowReader(account, tag, request=request).contacts_since(
+            now - timedelta(hours=LF_GAP_WINDOW_HOURS))
+        if not leads:
+            return Observation(LF_GAP_KEY, True, "0 LendingFlow leads in GHL")
+        with session_factory() as db:
+            ids, phones = known_keys(db, leads)
+    except Exception as exc:  # GapReadError text is safe (status / class); anything else: class only
+        reason = str(exc) if isinstance(exc, GapReadError) else type(exc).__name__
+        logger.warning("[watchdog] LendingFlow gap check failed (%s)", reason)
+        return Observation(LF_GAP_KEY, None, f"inconclusive: {reason}")
+    return lendingflow_gap_decision(leads, ids, phones, now)
