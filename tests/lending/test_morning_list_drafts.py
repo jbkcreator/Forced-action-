@@ -286,3 +286,44 @@ def test_the_ghl_reader_finds_outbound_texts_and_emails_on_list_phones_only() ->
     phones = ["+18135551111", "+18135552222", "+18135553333", "+18135554444"]
     assert ghl_outbound_phones(get, "B", {}, "loc", phones, since) == {"+18135551111", "+18135553333"}
     assert "c4" not in read  # a conversation whose phone is not on the list is never read
+
+
+# R1 1.3 G4: line type checked at list build picks SMS or email
+
+
+def test_a_landline_gets_an_email_draft_not_an_sms() -> None:
+    landline = ListItem(ref="lf:9", reason=NEW_WARM_LEAD, name="Ann Lee", phone="+18135551111", line_type="landline",
+                        email="ann@x.com", brief="Fix and flip", received_at=NOW - timedelta(days=2))
+    (only,) = morning_drafts([landline], writer("Hi Ann"), ctx())
+    assert only.draft.channel == "ghl_email"
+    voip = ListItem(ref="lf:8", reason=NEW_WARM_LEAD, name="Ann Lee", phone="+18135551111", line_type="VoIP",
+                    email="ann@x.com", brief="Fix and flip", received_at=NOW - timedelta(days=2))
+    assert morning_drafts([voip], writer("Hi Ann"), ctx())[0].draft.channel == "ghl_sms"
+
+
+def test_build_time_lookup_fills_only_draftable_items_with_no_type() -> None:
+    from contextlib import contextmanager
+
+    from src.lending.morning_list.drafts import with_line_types
+
+    class Db:
+        @contextmanager
+        def begin_nested(self):
+            yield
+
+    asked = []
+
+    def line_type_of(db, phone, now):
+        asked.append(phone)
+        if phone == "+18135553333":
+            raise RuntimeError("telnyx down")
+        return "landline"
+
+    unknown = lead("lf:1", phone="+18135551111")
+    unknown = ListItem(**{**unknown.__dict__, "line_type": None})
+    known = lead("lf:2", phone="+18135552222")
+    failing = ListItem(**{**lead("lf:3", phone="+18135553333").__dict__, "line_type": None})
+    active = ListItem(ref="loan:1", reason=ACTIVE_DEAL, name="Bo", phone="+18135554444", line_type=None)
+    out = with_line_types(Db(), [unknown, known, failing, active], NOW, line_type_of)
+    assert asked == ["+18135551111", "+18135553333"]
+    assert [i.line_type for i in out] == ["landline", "Mobile", None, None]

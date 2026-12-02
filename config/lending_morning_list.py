@@ -39,6 +39,10 @@ MOBILE_REQUIRED = frozenset({COLD_TOP})
 # type (no Tracerfy scrub), so unknown stays listed, flagged; 0.11's send gate still checks before any text.
 KNOWN_NON_MOBILE_DROPPED = frozenset({NEW_WARM_LEAD})
 MOBILE_LINE_TYPE = "mobile"  # lending.contacts.line_type, compared lower-cased (Tracerfy writes "Mobile")
+# Line types a morning draft may go to by SMS (the 0.11 send gate's SMS_LINE_TYPES_ALLOWED); any other known type
+# (landline) gets the email draft. R1 1.3 G4: a draftable list lead with no cached type is looked up when the list is
+# built (compliance.line_type_for_list: same cache and daily Telnyx cap as the send gate).
+SMS_LINE_TYPES = frozenset({"mobile", "voip"})
 
 # Reasons that can get a morning draft (D8): consented warm leads and callbacks only.
 DRAFTABLE = frozenset({NEW_WARM_LEAD, CALLBACK})
