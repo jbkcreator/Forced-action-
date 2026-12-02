@@ -7,8 +7,8 @@ from typing import Iterable, Literal, Optional
 from zoneinfo import ZoneInfo
 
 from config.lending_closing import CHASE_DAYS, CONDITION_ITEMS, STAGE_OWNER, STUCK_AFTER, ChecklistItem
-from src.lending.closing.checklists import current_checklists
 from config.lending_compliance import DEFAULT_TZ
+from src.lending.closing.checklists import current_checklists
 
 logger = logging.getLogger(__name__)
 

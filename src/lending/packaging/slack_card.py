@@ -81,8 +81,9 @@ def _fit_text(fit: dict) -> str:
 
 def _docs_text(result: CompileResult) -> str:
     lines = []
+    types = document_types()
     for doc in result.verdict.per_doc:
-        label = document_types().get(doc.item_code or "", "untyped")
+        label = types.get(doc.item_code or "", "untyped")
         note = " (override)" if doc.overridden else ""
         why = f": {'; '.join(doc.reasons)}" if doc.reasons else ""
         lines.append(f"{_OUTCOME_MARK[doc.outcome]} #{doc.upload_id} {label}{note}{why}")
