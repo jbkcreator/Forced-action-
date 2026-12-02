@@ -6,7 +6,8 @@ from datetime import datetime
 from typing import Iterable, Literal, Optional
 from zoneinfo import ZoneInfo
 
-from config.lending_closing import CHASE_DAYS, CONDITION_ITEMS, LENDER_CHECKLISTS, STAGE_OWNER, STUCK_AFTER, ChecklistItem
+from config.lending_closing import CHASE_DAYS, CONDITION_ITEMS, STAGE_OWNER, STUCK_AFTER, ChecklistItem
+from src.lending.closing.checklists import current_checklists
 from config.lending_compliance import DEFAULT_TZ
 
 logger = logging.getLogger(__name__)
@@ -35,9 +36,10 @@ def due_chase_day(accepted_at: datetime, now: datetime, sent_days: frozenset[int
 
 
 def build_checklist(lender_key: str, condition_codes: Iterable[str]) -> list[ChecklistItem]:
-    if lender_key not in LENDER_CHECKLISTS:
+    checklists = current_checklists()
+    if lender_key not in checklists:
         raise ValueError(f"no document checklist for lender {lender_key!r}")
-    items = list(LENDER_CHECKLISTS[lender_key])
+    items = list(checklists[lender_key])
     for code in condition_codes:
         item = CONDITION_ITEMS.get(code)
         if item is None:

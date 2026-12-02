@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from config.lending_closing import DOCUMENT_TYPES
+from src.lending.closing.checklists import document_types
 from src.lending.packaging import quarantine, screen
 from src.lending.packaging.package import (
     CLOSED_STATUSES,
@@ -104,7 +104,7 @@ def override_block(db: Session, package_id: int, upload_table: str, upload_id: i
 
 def tag_document_type(db: Session, upload_id: int, item_code: str, *, actor: str) -> None:
     """Set the type of a partner-door upload, so it can be checked and used."""
-    if item_code not in DOCUMENT_TYPES:
+    if item_code not in document_types():
         raise ActionRefused(f"Unknown document type {item_code!r}.")
     file_id = db.execute(text("SELECT file_id FROM lending.partner_file_uploads WHERE id = :id"),
                          {"id": upload_id}).scalar()

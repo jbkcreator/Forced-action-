@@ -170,22 +170,34 @@ def _excluded(db: Session, ref: FileRef) -> Optional[str]:
     return "owner occupied" if flags.occupancy == OWNER_OCCUPIED else ("test" if flags.is_test else None)
 
 
-def _retire_misfits(db: Session, ref: FileRef, fit: LenderFitResult) -> list[int]:
-    """Dismiss the open packages of lenders that now definitely miss this file (changed facts or stricter rules)."""
-    misses = {m.lender_key: "; ".join(m.reasons) for m in fit.non_fitting}
+POSSIBLE_OFF_REASON = "fit not confirmed drafts are off (LENDING_SECONDARY_DRAFT_POSSIBLE)"
+
+
+def _retire_misfits(db: Session, ref: FileRef, fit: LenderFitResult, *, draft_possible: bool = True) -> list[int]:
+    """Dismiss the open packages of lenders that now definitely miss this file (changed facts or stricter rules), and,
+    while possible-fit drafts are off, those of lenders whose fit is still not confirmed."""
+    misses = {m.lender_key: "no longer fits: " + "; ".join(m.reasons) for m in fit.non_fitting}
+    if not draft_possible:
+        misses.update({p.lender_key: POSSIBLE_OFF_REASON for p in fit.possible})
     if not misses:
         return []
     rows = db.execute(_RETIRE, {"st": ref.source_type, "sid": ref.source_id, "keys": list(misses)}).all()
     for row in rows:
         quarantine.ledger(db, ref.source_id if ref.source_type == LOAN_FILE else None, "package_dismissed",
                           actor=deal_ledger.system("secondary_screen"),
-                          detail={"lender_key": row.lender_key, "reason": f"no longer fits: {misses[row.lender_key]}"[:300]},
+                          detail={"lender_key": row.lender_key, "reason": misses[row.lender_key][:300]},
                           ref_table="lender_packages", ref_id=row.id)
     return [row.id for row in rows]
 
 
-def screen_file(db: Session, ref: FileRef, *, matrix: tuple[LenderRules, ...], rules_version: str) -> Screened:
-    """Draft or refresh this file's packages, and retire the open ones whose lender no longer fits."""
+def screen_file(db: Session, ref: FileRef, *, matrix: tuple[LenderRules, ...], rules_version: str,
+                draft_possible: Optional[bool] = None) -> Screened:
+    """Draft or refresh this file's packages, and retire the open ones whose lender no longer fits.
+    ``draft_possible`` (default ``LENDING_SECONDARY_DRAFT_POSSIBLE``) also drafts the "fit not confirmed" lenders."""
+    if draft_possible is None:
+        from config.settings import get_settings
+
+        draft_possible = get_settings().lending_secondary_draft_possible
     excluded = _excluded(db, ref)
     if excluded:
         logger.info("[packaging] %s %s not screened: %s", ref.source_type, ref.source_id, excluded)
@@ -199,13 +211,13 @@ def screen_file(db: Session, ref: FileRef, *, matrix: tuple[LenderRules, ...], r
         logger.info("[packaging] %s %s not screened: missing %s", ref.source_type, ref.source_id, missing)
         return Screened([], [])
     fit = evaluate_lender_fit(borrower, loan, matrix=matrix)
-    retired = _retire_misfits(db, ref, fit)
+    retired = _retire_misfits(db, ref, fit, draft_possible=draft_possible)
     fp = fingerprint(facts, rules_version)
     seen = {(row.lender_key, row.screen_fingerprint)
             for row in db.execute(_EXISTING, {"st": ref.source_type, "sid": ref.source_id})}
     rules_by_key = {r.key: r for r in matrix}
     changed: list[int] = []
-    for lender in (*fit.fitting, *fit.possible):
+    for lender in (*fit.fitting, *fit.possible) if draft_possible else fit.fitting:
         if (lender.lender_key, fp) in seen:
             continue  # same facts, same rules: already drafted (or dismissed / submitted)
         rules = rules_by_key.get(lender.lender_key)
