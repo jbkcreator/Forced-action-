@@ -297,3 +297,23 @@ def test_partial_read_never_claims_no_work(db):
     assert not report.complete and report.eligible_total == 0
     post = render_queue_post(report)
     assert post.startswith(":warning: Partial count: at least 0 of 50 eligible") and "No eligible work" not in post
+
+
+# Gap fix G1a: the kept eligible phones come from the same read as the counts
+
+
+def test_eligible_phones_match_the_counts_in_source_order_once_each(db):
+    _pool(db, "wholesalers", "+17275550003")
+    _pool(db, "wholesalers", "+17275550001")  # also a callback: listed once, under callbacks
+    _pool(db, "partners", "+17275550004")
+    _callback(db, "+17275550001")
+    report = _read(db, blocks=lambda *_: {"+17275550004": "SUPPRESSED"})
+    assert report.eligible_phones == ("+17275550001", "+17275550003")
+    assert len(report.eligible_phones) == report.eligible_total
+
+
+def test_eligible_phones_leave_out_a_source_that_could_not_be_read(db):
+    _pool(db, "wholesalers", "+17275550001")
+    db.execute(text("DROP TABLE lending.call_dispositions"))
+    report = _read(db)
+    assert report.eligible_phones == ("+17275550001",) and not report.complete
