@@ -23,7 +23,7 @@ CALL_AT = datetime(2026, 11, 25, 15, 0, tzinfo=timezone.utc)
 _DDL = (
     "CREATE TABLE lending.call_dispositions (dialer_call_id TEXT PRIMARY KEY, phone TEXT, call_source TEXT,"
     " direction TEXT, caller_seat TEXT, caller_name TEXT, dialer_campaign_id TEXT, talk_duration_sec INTEGER, disposition TEXT,"
-    " call_ended_at TIMESTAMP, recording_status TEXT, recording_disclosure_logged BOOLEAN NOT NULL DEFAULT 0,"
+    " disposition_raw TEXT, call_ended_at TIMESTAMP, recording_status TEXT, recording_disclosure_logged BOOLEAN NOT NULL DEFAULT 0,"
     " dialer_contact_id TEXT)",
     "CREATE TABLE lending.call_extractions (dialer_call_id TEXT PRIMARY KEY, phone TEXT, fields TEXT NOT NULL,"
     " extracted_at TIMESTAMP, source TEXT NOT NULL DEFAULT 'transcript', entered_by TEXT)",
@@ -31,10 +31,10 @@ _DDL = (
 
 
 def call(cid="c1", *, talk=130, disposition="BOOKED", recorded=True, disclosure=True, contact="B1", ext=None,
-         source=None, phone="+18135551234") -> ScoredCall:
+         source=None, phone="+18135551234", raw=None, call_source="batchdialer") -> ScoredCall:
     return ScoredCall(dialer_call_id=cid, phone_last4=phone[-4:], talk_sec=talk, disposition=disposition,
                       recorded=recorded, disclosure_logged=disclosure, dialer_contact_id=contact, extraction=ext,
-                      notes_source=source)
+                      notes_source=source, disposition_raw=raw, call_source=call_source)
 
 
 def card(calls=(), **kw) -> Scorecard:
@@ -97,6 +97,30 @@ def test_recorded_calls_without_a_reported_disclosure_are_counted_and_worded_as_
     out = flatten(render_scorecard(card([call("a", disclosure=False), call("b", disclosure=True),
                                          call("c", recorded=False, disclosure=False)])))
     assert "no disclosure reported by the dialer: 1" in out
+    assert "GHL disclosure: not checked" in out
+
+
+# --------------------------------------------------------------------------- connect = the shared reached rule
+
+
+def test_a_voicemail_is_a_dial_not_a_connect():
+    assert not scorecard.is_connect(call(disposition="LEFT_VOICEMAIL", talk=45))
+    assert scorecard.is_connect(call(disposition="BOOKED", talk=45))
+
+
+def test_a_ghl_call_with_no_result_connects_only_when_answered_for_a_minute():
+    assert scorecard.is_connect(call(disposition=None, raw="ghl:completed", talk=60, call_source="ghl"))
+    assert not scorecard.is_connect(call(disposition=None, raw="ghl:completed", talk=59, call_source="ghl"))
+    assert not scorecard.is_connect(call(disposition=None, raw="ghl:voicemail", talk=300, call_source="ghl"))
+
+
+def test_a_long_conversation_is_strictly_over_two_minutes():
+    assert not scorecard.is_long(call(talk=120)) and scorecard.is_long(call(talk=121))
+
+
+def test_ghl_disclosure_is_not_checked_never_zero():
+    numbers = render_scorecard(card())[1]["text"]["text"]
+    assert "GHL disclosure: not checked" in numbers and "GHL disclosure: 0" not in numbers
 
 
 def test_post_shows_booked_by_stage_and_what_he_reported():
@@ -141,19 +165,20 @@ def db(monkeypatch):
 
 
 def _insert(db, cid, *, seat="D1", talk=130, disposition="BOOKED", recording="recorded", disclosure=False,
-            direction="outbound", source="batchdialer", campaign="K1", ended=CALL_AT, contact="B1", caller=None):
+            direction="outbound", source="batchdialer", campaign="K1", ended=CALL_AT, contact="B1", caller=None,
+            raw=None):
     db.execute(text(
         "INSERT INTO lending.call_dispositions (dialer_call_id, phone, call_source, direction, caller_seat,"
-        " caller_name, dialer_campaign_id, talk_duration_sec, disposition, call_ended_at, recording_status,"
-        " recording_disclosure_logged, dialer_contact_id) VALUES (:c, '+18135551234', :src, :dir, :seat, :caller,"
-        " :camp, :talk, :disp, :ended, :rec, :disc, :contact)"),
+        " caller_name, dialer_campaign_id, talk_duration_sec, disposition, disposition_raw, call_ended_at,"
+        " recording_status, recording_disclosure_logged, dialer_contact_id) VALUES (:c, '+18135551234', :src, :dir,"
+        " :seat, :caller, :camp, :talk, :disp, :raw, :ended, :rec, :disc, :contact)"),
         {"c": cid, "src": source, "dir": direction, "seat": seat, "caller": caller, "camp": campaign, "talk": talk,
-         "disp": disposition, "ended": ended, "rec": recording, "disc": disclosure, "contact": contact})
+         "disp": disposition, "raw": raw, "ended": ended, "rec": recording, "disc": disclosure, "contact": contact})
 
 
-def _ghl(db, cid, *, caller="David Willis", talk=95, direction="outbound", ended=CALL_AT):
+def _ghl(db, cid, *, caller="David Willis", talk=95, direction="outbound", ended=CALL_AT, raw="ghl:completed"):
     _insert(db, cid, seat="ghl", caller=caller, talk=talk, disposition=None, recording="none", direction=direction,
-            source="ghl", campaign="ghl", ended=ended, contact=None)
+            source="ghl", campaign="ghl", ended=ended, contact=None, raw=raw)
 
 
 def test_build_scorecard_reads_only_davids_seat(db):
@@ -166,6 +191,16 @@ def test_build_scorecard_reads_only_davids_seat(db):
     assert [c.dialer_call_id for c in result.calls] == ["mine-1"]  # connected calls only
     assert (result.dials, result.connects, result.long_conversations) == (3, 1, 1)  # dials = his campaigns' dials
     assert (result.booked_stage, result.booked_reported, result.read_failed) == (2, 1, False)
+
+
+def test_build_scorecard_counts_connects_and_long_calls_by_the_shared_rules(db):
+    _insert(db, "vm", talk=45, disposition="LEFT_VOICEMAIL")
+    _insert(db, "edge", talk=120, disposition="CALLBACK_REQUESTED")
+    _insert(db, "long", talk=121, disposition="CONNECTED_NOT_INTERESTED")
+    _insert(db, "dnc", talk=0, disposition="DNC_REQUEST")  # reached with no talk time recorded
+    result = build_scorecard(db, DAY, agent_id="D1", as_of=AS_OF)
+    assert sorted(c.dialer_call_id for c in result.calls) == ["dnc", "edge", "long", "vm"]
+    assert (result.connects, result.long_conversations) == (3, 1)
 
 
 def test_build_scorecard_joins_the_extraction_and_its_source(db):
@@ -200,13 +235,13 @@ def test_failed_booking_read_shows_not_available_not_zero(db, monkeypatch):
 def test_his_ghl_calls_are_counted_with_his_batchdialer_calls(db):
     _insert(db, "bd-1")
     _ghl(db, "ghl:a", talk=150)
-    _ghl(db, "ghl:b", talk=0)
-    _ghl(db, "ghl:c", caller="david willis", talk=40)  # stored spelling differs only in case
+    _ghl(db, "ghl:b", talk=0, raw="ghl:no-answer")
+    _ghl(db, "ghl:c", caller="david willis", talk=40)  # stored spelling differs only in case; under a minute
     _ghl(db, "ghl:other", caller="Josh Kantor")
     _ghl(db, "ghl:unknown", caller="GHL (unknown)")
     _ghl(db, "ghl:in", direction="inbound")
     result = build_scorecard(db, DAY, agent_id="D1", as_of=AS_OF, ghl_caller="David Willis")
-    assert (result.dials, result.connects) == (4, 3) and (result.ghl_dials, result.ghl_connects) == (3, 2)
+    assert (result.dials, result.connects) == (4, 2) and (result.ghl_dials, result.ghl_connects) == (3, 1)
     assert sorted(c.dialer_call_id for c in result.calls) == ["bd-1", "ghl:a", "ghl:c"]
     assert result.long_conversations == 2 and not result.read_failed
 
@@ -237,4 +272,5 @@ def test_recorded_ghl_calls_are_not_counted_as_missing_the_disclosure():
                               disclosure_logged=False, dialer_contact_id=None, extraction=None, notes_source=None,
                               call_source="ghl")
     numbers = render_scorecard(card([ghl_recorded, call("bd", disclosure=False)], ghl_included=True))[1]["text"]["text"]
-    assert "no disclosure reported by the dialer: 1 (BatchDialer calls; GHL does not report the disclosure)" in numbers
+    assert "BatchDialer recorded calls with no disclosure reported by the dialer: 1" in numbers
+    assert "GHL disclosure: not checked" in numbers

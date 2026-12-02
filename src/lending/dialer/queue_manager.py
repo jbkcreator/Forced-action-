@@ -4,6 +4,9 @@ Counts the contacts David can actually call today and names every dialer pool th
 loaders that push contacts into BatchDialer are unchanged. Nothing is padded, so a short day shows a short count.
 
 A source is read in its own savepoint. One that cannot be read is reported as not available, never as dry.
+
+The same read also returns the eligible phones themselves, in source order (``QueueReport.eligible_phones``): the
+6 AM David GHL list job (``src/lending/dialer/david_list.py``) tags from that list, so count and list follow one rule.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ _REASONS_SHOWN = 2
 
 _POOL_PHONES = text(
     "SELECT pool, phone FROM lending.dialer_load_records WHERE active AND pool IN :pools AND phone IS NOT NULL"
+    " ORDER BY id"
 ).bindparams(bindparam("pools", expanding=True))
 _ACTIVE_PHONES = text("SELECT DISTINCT phone FROM lending.dialer_load_records WHERE active AND phone IS NOT NULL")
 _POOL_RECENT_LOADS = text(
@@ -74,6 +78,7 @@ class QueueReport:
     day: date
     target: int
     sources: tuple[SourceCount, ...]
+    eligible_phones: tuple[str, ...] = ()  # the eligible phones counted above, in source order, each once
 
     @property
     def eligible_total(self) -> int:
@@ -195,8 +200,10 @@ def read_queue(db: Session, now: datetime, *, lead_days: int, autoload_enabled: 
     staged = _staged_by_pool(db) if autoload_enabled else {}
 
     sources = []
+    eligible: list[str] = []
     for source in QUEUE_SOURCES:
         phones = kept[source]
+        eligible.extend(p for p in phones if p not in blocked_by_phone)
         reasons = Counter(blocked_by_phone[p] for p in phones if p in blocked_by_phone)
         count = dict(source=source, loaded=len(phones), eligible=len(phones) - sum(reasons.values()),
                      blocked=dict(reasons), available=found.get(source) is not None)
@@ -207,7 +214,7 @@ def read_queue(db: Session, now: datetime, *, lead_days: int, autoload_enabled: 
             count["staged_known"] = staged is not None
             count["in_use"] = bool(members or count["staged"] or (recent or {}).get(source))
         sources.append(SourceCount(**count))
-    return QueueReport(day=now.date(), target=target, sources=tuple(sources))
+    return QueueReport(day=now.date(), target=target, sources=tuple(sources), eligible_phones=tuple(eligible))
 
 
 def _line(s: SourceCount) -> str:

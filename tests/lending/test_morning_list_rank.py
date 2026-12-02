@@ -1,10 +1,14 @@
 """R1 1.3: the morning list's ranking, padding, owner split and line text (pure; no database)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from config.lending_morning_list import (
     ACTIVE_DEAL, BOOKED_TODAY, CALLBACK, CLOSING_BLOCKER, COLD_TOP, DAVID, JOSH, NEW_WARM_LEAD,
 )
 from src.lending.morning_list.items import ListItem, build, render_main, render_thread
+
+NOW_FOR_FEE = datetime(2026, 12, 2, 12, 47, tzinfo=timezone.utc)
 
 
 def item(ref: str, reason: str, *, phone: str = "+18135550100", line_type: str | None = "Mobile",
@@ -123,3 +127,76 @@ def test_a_warm_lead_with_no_line_type_yet_is_kept_and_flagged() -> None:
                    item("dlr:1", COLD_TOP, line_type=None, phone="+18135550003")], size=50)
     assert [i.ref for i in items] == ["lf:1"]
     assert "(…0001, mobile not checked)" in _thread_text(items)
+
+
+# G2c: fee ranking (behind LENDING_FEE_RANKING_ENABLED)
+
+
+def test_fee_ranking_keeps_stuck_and_active_deals_pinned_and_orders_the_rest_by_fee() -> None:
+    from src.lending.morning_list.items import rank_by_fee
+    from src.lending.morning_list.money import fee_of
+
+    class Db:  # the measured close-rate read fails: ladder estimates are used
+        def begin_nested(self):
+            raise RuntimeError("no stage events table")
+
+    built = build([
+        item("opp:1", CLOSING_BLOCKER, phone="+18135550001"),
+        item("loan:1", ACTIVE_DEAL, phone="+18135550002", loan_amount=900_000, stage="CLOSING"),
+        item("cb:1", CALLBACK, phone="+18135550003"),
+        item("lf:small", NEW_WARM_LEAD, phone="+18135550004", loan_amount=100_000, product="flip"),
+        item("lf:big", NEW_WARM_LEAD, phone="+18135550005", loan_amount=800_000, product="dscr"),
+        item("dlr:1", COLD_TOP, phone="+18135550006", loan_amount=400_000),
+    ], size=50)
+    ranked, estimated = rank_by_fee(built, fee_of(Db(), NOW_FOR_FEE))
+    assert [i.ref for i in ranked] == ["opp:1", "loan:1", "lf:big", "dlr:1", "lf:small", "cb:1"]
+    assert estimated and sorted(i.ref for i in ranked) == sorted(i.ref for i in built)  # order only, same items
+
+
+def test_fee_ranking_never_changes_which_items_are_listed() -> None:
+    from src.lending.morning_list.items import rank_by_fee
+
+    real = [item(f"lf:{n}", NEW_WARM_LEAD, phone=f"+1813555{n:04d}") for n in range(3)]
+    cold = [item(f"dlr:{n}", COLD_TOP, phone=f"+1727555{n:04d}", sort_key=(n,), loan_amount=5_000_000)
+            for n in range(10)]
+    built = build(real + cold, size=5)
+    ranked, _ = rank_by_fee(built, lambda i: None)
+    assert [i.ref for i in ranked] == [i.ref for i in built]
+
+
+def test_the_digest_header_says_estimated_while_an_estimate_is_used() -> None:
+    from datetime import date
+
+    from config.lending_morning_list import FEE_RANKED_ESTIMATED
+    from src.lending.cora_morning_digest import DigestData, render
+
+    data = DigestData(halted=False, halt_reason="", pending_drafts=[], pending_total=0, due_confirmations=[],
+                      due_confirmations_total=0, open_inbox=0, new_leads=[], new_leads_total=0, web_leads=0,
+                      web_leads_not_in_ghl=0, todays_calls=[], dialer_queues=[],
+                      today_list=[item("lf:1", NEW_WARM_LEAD)], ranking_note=FEE_RANKED_ESTIMATED)
+    _, blocks = render(date(2026, 12, 2), data, now=NOW_FOR_FEE)
+    assert FEE_RANKED_ESTIMATED in str(blocks)
+    _, plain = render(date(2026, 12, 2), DigestData(**{**data.__dict__, "ranking_note": ""}), now=NOW_FOR_FEE)
+    assert "Ranked by" not in str(plain)
+
+
+def test_money_product_reads_every_spelling() -> None:
+    from src.lending.morning_list.money import money_product
+
+    assert [money_product(v) for v in ("FIX_AND_FLIP", "Fix and Flip", "flip", "ground_up", "DSCR", "bridge", None)] \
+        == ["flip", "flip", "flip", "ground_up", "dscr", None, None]
+
+
+def test_points_calc_is_measured_only_with_three_funded_loans_per_slot() -> None:
+    from decimal import Decimal
+
+    from config.lending_money_model import ESTIMATE, MEASURED
+    from src.lending.morning_list.money import FundedSample, points_by_slot, sample_from_row
+
+    flips = [FundedSample("other", "flip", Decimal(fee), Decimal(200_000)) for fee in (4000, 5000, 6000)]
+    out = points_by_slot(flips + [FundedSample("backflip", "dscr", Decimal(3000), Decimal(100_000))])
+    assert out[("other", "flip")].value == Decimal("2.50") and out[("other", "flip")].source == MEASURED
+    assert out[("backflip", "dscr")].source == ESTIMATE and out[("backflip", "dscr")].value == Decimal("2.0")
+    row = {"fee": "$4,500", "loan_amount": 300_000, "product": "flip", "lender": "Backflip Capital"}
+    assert sample_from_row(row) == FundedSample("backflip", "flip", Decimal(4500), Decimal(300_000))
+    assert sample_from_row({**row, "fee": "n/a"}) is None and sample_from_row({**row, "product": "bridge"}) is None

@@ -7,7 +7,7 @@ outcome is in ``meta.call.status`` / ``status``, not the documented ``meta.callS
 call's duration field has not been seen live yet.
 
 Used by the uncalled-lead alarm (was the lead called?) and the follow-up call import (every attempt, for the
-LendingFlow replacement rule).
+LendingFlow replacement rule, and David's own outbound calls for his scorecard).
 """
 from __future__ import annotations
 
@@ -114,6 +114,40 @@ def call_messages_reader(account, *, http: Optional[Callable[..., Any]] = None
 
     def _conversation_calls(conversation_id: str) -> list[dict[str, Any]]:
         return conversation_messages(get, headers, conversation_id, "TYPE_CALL")
+
+    return read
+
+
+ConversationCalls = tuple[str, str, list[dict[str, Any]]]  # (ghl_contact_id, phone, call messages)
+
+
+def recent_conversation_calls_reader(account, *, http: Optional[Callable[..., Any]] = None
+                                     ) -> Callable[[datetime, int], list[ConversationCalls]]:
+    """``read(since, limit)`` returns, for at most ``limit`` conversations whose last message is at or after
+    ``since`` (newest first, the walk of ``david_activity.recent_conversations``), the contact id, phone and every
+    call message, each tagged with its ``conversationId``. One message read per conversation; a conversation with
+    no contact id or phone is skipped. Raises on an HTTP error."""
+    from src.lending.david_activity import recent_conversations
+    from src.lending.ghl_account import ghl_headers
+    from src.services.ghl_webhook import _GHL_BASE
+    from src.utils.http_helpers import requests_get_with_retry
+
+    get = http or (lambda url, **kw: requests_get_with_retry(url, max_retries=1, retry_delay=1,
+                                                             timeout=GHL_TIMEOUT_SECONDS, **kw))
+    headers = ghl_headers(account.api_key, GHL_CONVERSATIONS_VERSION)
+
+    def read(since: datetime, limit: int) -> list[ConversationCalls]:
+        found: list[ConversationCalls] = []
+        for conversation in recent_conversations(get, _GHL_BASE, headers, account.location_id, since):
+            if len(found) >= limit:
+                break
+            contact_id, phone = conversation.get("contactId"), conversation.get("phone")
+            if not (contact_id and phone):
+                continue
+            calls = [{**m, "conversationId": m.get("conversationId") or conversation["id"]}
+                     for m in conversation_messages(get, headers, conversation["id"], "TYPE_CALL")]
+            found.append((contact_id, phone, calls))
+        return found
 
     return read
 

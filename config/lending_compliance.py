@@ -137,6 +137,10 @@ GHL_LIST_SCRUB_LOCK_KEY = 7_302_020_806
 # when calling is allowed again. Lead-type tags are never added or removed: removing and re-adding
 # "lendingflow" re-fires the Speed to Lead and API Catch workflows (re-entry on).
 GHL_DO_NOT_CALL_NOW_TAG = "ndl-do-not-call-now"
+# R1 1.6 G1: David's daily GHL call list. src.tasks.lending_david_ghl_list rebuilds it at 6 AM ET (up to 50 eligible
+# contacts); no GHL workflow listens to it, so adding and removing it fires nothing. It is in GHL_CALL_LIST_TAGS, so
+# the call gate checks David's list every minute too.
+GHL_DAVID_LIST_TAG = "ndl-david-today"
 GHL_CALL_LIST_TAGS = (
     "ndl-verified-maturity",
     "ndl-builder",
@@ -146,6 +150,7 @@ GHL_CALL_LIST_TAGS = (
     "ndl-wholesaler",
     "ndl-partner",
     "ndl-transaction-ready",
+    GHL_DAVID_LIST_TAG,
 )
 # BatchDialer load -> GHL sync (src/lending/ghl_load_sync.py): dialer pool -> the call-list tag its contacts get.
 # A pool missing here is never pushed (logged), so a new pool cannot reach GHL unmapped.

@@ -3,14 +3,15 @@ voice, held for approval in #approvals. Nothing here sends: ``submit_all`` hands
 the relay runs every send-time check (consent, 8 AM-8 PM window, suppression, halt, recipient re-check).
 
 Eligible: a new warm lead or a callback, more than 24 hours old for a warm lead (speed-to-lead owns the first day),
-no outbound message from us in the last 3 days and no open draft for that phone. The writer (an LLM) sees the first
+no outbound message from us or from GHL (workflows included, ``ghl_touch``) in the last 3 days and no open draft for
+that phone. The writer (an LLM) sees the first
 name and the one-line brief only, never a phone or email. A draft that fails, comes back empty, or quotes a number
 (``reply_guard.quotes_numbers``: rates, points, fees, amounts) is replaced by the fixed template.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Iterable, Optional
 
@@ -18,7 +19,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from config.lending_morning_list import (
-    CALLBACK, DRAFT_MIN_LEAD_AGE, DRAFT_REQUESTED_BY, DRAFT_TTL, DRAFTABLE, FALLBACK_EMAIL_BODY,
+    CALLBACK, SMS_LINE_TYPES, DRAFT_MIN_LEAD_AGE, DRAFT_REQUESTED_BY, DRAFT_TTL, DRAFTABLE, FALLBACK_EMAIL_BODY,
     FALLBACK_EMAIL_SUBJECT, FALLBACK_SMS, NEW_WARM_LEAD, NO_TOUCH_WINDOW, TEMPLATE_VERSION,
 )
 from packages.agent_core.send_gate import SendGate
@@ -58,6 +59,7 @@ class DraftRequest:
 
 
 DraftWriter = Callable[[DraftRequest], Optional[str]]
+LineTypeOf = Callable[[Session, str, datetime], Optional[str]]  # (db, phone, now) -> line type, None when unknown
 
 
 @dataclass(frozen=True)
@@ -97,8 +99,15 @@ def _written(writer: DraftWriter, request: DraftRequest) -> Optional[str]:
     return body
 
 
+def _textable_line(item: ListItem) -> bool:
+    """A known landline (any known type but mobile or VoIP) gets an email, never an SMS; an unknown type is left to
+    the send gate's own line-type check."""
+    known = (item.line_type or "").strip().lower()
+    return not known or known == "unknown" or known in SMS_LINE_TYPES
+
+
 def _draft(item: ListItem, writer: DraftWriter, ctx: DraftContext) -> Optional[EgressDraft]:
-    text_ok = ctx.text_consent(item.phone or "")
+    text_ok = ctx.text_consent(item.phone or "") and _textable_line(item)
     if not text_ok and not item.email:
         return None
     channel = "sms" if text_ok else "email"
@@ -132,6 +141,26 @@ def morning_drafts(items: Iterable[ListItem], writer: DraftWriter, ctx: DraftCon
         draft = _draft(item, writer, ctx)
         if draft is not None:
             out.append(MorningDraft(item=item, draft=draft, key=draft_key(ctx.now, item)))
+    return out
+
+
+def with_line_types(db: Session, items: Iterable[ListItem], now: datetime, line_type_of: LineTypeOf
+                    ) -> list[ListItem]:
+    """R1 1.3 G4: draftable items with a phone and no cached line type get one now (``line_type_of`` is
+    ``compliance.line_type_for_list``: cache first, then one Telnyx lookup inside the daily cap). Each lookup runs in
+    its own savepoint; a failure leaves the item unknown (the send gate still checks before any text)."""
+    out: list[ListItem] = []
+    for item in items:
+        if item.reason in DRAFTABLE and item.phone and not item.line_type_known:
+            try:
+                with db.begin_nested():
+                    found = line_type_of(db, item.phone, now)
+            except Exception as exc:  # class only: the message can carry the number
+                logger.warning("[morning-list] line type for %s not read (%s)", item.ref, type(exc).__name__)
+                found = None
+            if found:
+                item = replace(item, line_type=found)
+        out.append(item)
     return out
 
 

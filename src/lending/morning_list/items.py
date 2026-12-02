@@ -3,7 +3,9 @@
 ``build`` takes every candidate the readers found (all tiers, padding included) and returns the ranked list: tier
 order from ``config.lending_morning_list.TIER``, the reader's ``sort_key`` inside a tier, one line per phone at its
 highest tier, warm leads and padding only with a Mobile number, cut at ``size``. Padding (``COLD_TOP``) therefore
-only fills what real work leaves.
+only fills what real work leaves. ``rank_by_fee`` (G2c, behind LENDING_FEE_RANKING_ENABLED) then reorders the built
+list: stuck and active deals stay on top, the rest by expected fee per Josh hour (items with no fee last, in tier
+order). It changes the order only, never which items are listed, so fee ranking cannot cut real work for padding.
 
 Slack layout: ``render_main`` = Josh's items in full plus a one-line David summary (the main digest post);
 ``render_thread`` = David's items grouped by reason (callbacks, new leads, then the calling queue by list), posted as
@@ -13,12 +15,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 from urllib.parse import quote
 
+from config.lending_money_model import FeeEstimate
 from config.lending_morning_list import (
-    ACTIVE_DEAL, BOOKED_TODAY, BRIEF_MAX_CHARS, CALLBACK, CLOSING_BLOCKER, COLD_TOP, JOSH, JOSH_CALLER_PREFIXES,
-    KNOWN_NON_MOBILE_DROPPED, MOBILE_LINE_TYPE, MOBILE_REQUIRED, NEW_WARM_LEAD, OWNER, REASON_LABELS, TIER,
+    ACTIVE_DEAL, BOOKED_TODAY, BRIEF_MAX_CHARS, CALLBACK, CLOSING_BLOCKER, COLD_TOP, FEE_PINNED, JOSH,
+    JOSH_CALLER_PREFIXES, KNOWN_NON_MOBILE_DROPPED, MOBILE_LINE_TYPE, MOBILE_REQUIRED, NEW_WARM_LEAD, OWNER,
+    REASON_LABELS, TIER,
 )
 from packages.agent_core.briefing import BriefSection
 from packages.agent_core.redaction import slack_safe
@@ -45,6 +49,9 @@ class ListItem:
     ghl_url: Optional[str] = None             # contact page in GHL
     dialer_url: Optional[str] = None          # contact page in BatchDialer
     owner: str = field(default="")
+    loan_amount: Optional[int] = None         # money model (G2): requested or estimated loan amount
+    product: Optional[str] = None             # money model product: "flip" / "ground_up" / "dscr"
+    stage: Optional[str] = None               # loan file stage; None = no loan file (INTAKE)
 
     @property
     def tier(self) -> int:
@@ -90,6 +97,18 @@ def build(candidates: Iterable[ListItem], *, size: int) -> list[ListItem]:
         if len(picked) >= size:
             break
     return picked
+
+
+def rank_by_fee(items: Iterable[ListItem], fee_of: Callable[[ListItem], Optional[FeeEstimate]]
+                ) -> tuple[list[ListItem], bool]:
+    """(the built list reordered: FEE_PINNED items first in their order, then the rest by expected fee per hour,
+    highest first, items with no fee last in their order; whether any fee used an estimate)."""
+    items = list(items)
+    pinned = [i for i in items if i.reason in FEE_PINNED]
+    scored = [(fee_of(i), n, i) for n, i in enumerate(items) if i.reason not in FEE_PINNED]
+    scored.sort(key=lambda s: (s[0] is None, -(s[0].per_hour if s[0] else 0), s[1]))
+    estimated = any(fee.estimated for fee, _, _ in scored if fee is not None)
+    return pinned + [i for _, _, i in scored], estimated
 
 
 ICONS = {CLOSING_BLOCKER: ":triangular_flag_on_post:", ACTIVE_DEAL: ":page_facing_up:", BOOKED_TODAY: ":calendar:",

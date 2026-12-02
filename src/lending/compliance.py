@@ -1601,6 +1601,29 @@ def _telnyx_line_type(db, phone: str, now: datetime, lookup: Optional[LineTypeLo
     return line_type
 
 
+def _resolved_line_type(db, normalized: str, now: datetime, lookup: Optional[LineTypeLookup]) -> Optional[str]:
+    """The stored line type, else (or when a stored "unknown" is LINE_TYPE_UNKNOWN_RETRY_DAYS old) one Telnyx lookup
+    within the daily cap; None while still unknown."""
+    line_type, checked_at = _stored_line_type(db, normalized)
+    retry_unknown = line_type == _UNKNOWN and (
+        checked_at is None or checked_at < now - timedelta(days=LINE_TYPE_UNKNOWN_RETRY_DAYS))
+    if line_type is None or retry_unknown:
+        line_type = _telnyx_line_type(db, normalized, now, lookup) or line_type
+    return line_type
+
+
+def line_type_for_list(db, phone: str, *, now: Optional[datetime] = None,
+                       lookup: Optional[LineTypeLookup] = None) -> Optional[str]:
+    """R1 1.3 G4: a morning-list lead's line type when the list is built, lower-cased ("mobile", "landline", "voip",
+    "unknown"), or None when the number is unusable or the type is still unknown. The same cache, Telnyx fallback and
+    daily cap (LINE_TYPE_MAX_LOOKUPS_PER_DAY) as the SMS gate: a cached type costs nothing. May spend one lookup and
+    write it to ``lending.contacts``; does not commit."""
+    normalized = normalize_phone(phone)
+    if not normalized:
+        return None
+    return _resolved_line_type(db, normalized, now or datetime.now(timezone.utc), lookup)
+
+
 def sms_block_reason(db, phone: str, *, now: Optional[datetime] = None,
                      lookup: Optional[LineTypeLookup] = None) -> Optional[SmsBlock]:
     """None when ``phone`` may be texted, else why not (``SmsBlock``). May spend one Telnyx lookup and write it to
@@ -1608,12 +1631,7 @@ def sms_block_reason(db, phone: str, *, now: Optional[datetime] = None,
     normalized = normalize_phone(phone)
     if not normalized:
         return SmsBlock.UNKNOWN
-    now = now or datetime.now(timezone.utc)
-    line_type, checked_at = _stored_line_type(db, normalized)
-    retry_unknown = line_type == _UNKNOWN and (
-        checked_at is None or checked_at < now - timedelta(days=LINE_TYPE_UNKNOWN_RETRY_DAYS))
-    if line_type is None or retry_unknown:
-        line_type = _telnyx_line_type(db, normalized, now, lookup) or line_type
+    line_type = _resolved_line_type(db, normalized, now or datetime.now(timezone.utc), lookup)
     if line_type in SMS_LINE_TYPES_ALLOWED:
         return None
     if line_type == SmsBlock.LANDLINE.value:

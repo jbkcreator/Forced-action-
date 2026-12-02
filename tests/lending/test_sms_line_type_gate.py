@@ -164,3 +164,30 @@ def test_landline_with_text_consent_is_still_blocked(monkeypatch):
 def test_telnyx_voip_answer_is_texted(monkeypatch):
     Store(monkeypatch)
     assert sms_eligible(None, PHONE, now=NOW, lookup=Lookup("voip")) is True
+
+
+# R1 1.3 G4: the morning list's build-time lookup uses the same cache and daily cap
+
+
+def test_list_lookup_uses_the_cached_type_without_spending(monkeypatch):
+    Store(monkeypatch, line_type="landline")
+    lookup = Lookup()
+    assert compliance.line_type_for_list(None, PHONE, now=NOW, lookup=lookup) == "landline" and lookup.calls == 0
+
+
+def test_list_lookup_spends_one_lookup_when_nothing_is_cached(monkeypatch):
+    store = Store(monkeypatch)
+    lookup = Lookup(answer="Landline")
+    assert compliance.line_type_for_list(None, PHONE, now=NOW, lookup=lookup) == "landline"
+    assert lookup.calls == 1 and store.saved == [(PHONE, "landline")]
+
+
+def test_list_lookup_respects_the_daily_cap(monkeypatch):
+    Store(monkeypatch, lookups_today=200)
+    lookup = Lookup()
+    assert compliance.line_type_for_list(None, PHONE, now=NOW, lookup=lookup) is None and lookup.calls == 0
+
+
+def test_list_lookup_of_an_unusable_number_is_none(monkeypatch):
+    Store(monkeypatch)
+    assert compliance.line_type_for_list(None, "12", now=NOW, lookup=Lookup()) is None

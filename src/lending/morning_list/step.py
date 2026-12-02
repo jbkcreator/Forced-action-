@@ -5,7 +5,10 @@ All read their switches from settings once, at Cora's start (restart ``fa-lendin
 - ``make_morning_drafts``: None unless the list and ``LENDING_MORNING_DRAFTS_ENABLED`` are on. Its own sweep step,
   every ``DRAFT_EVERY`` from the digest time to noon ET once today's digest is posted: it rebuilds the list and holds
   a draft for each eligible item that has none for today yet (key ``morning:{ET day}:{ref}``). A failure or a restart
-  is picked up by the next pass, and nothing is drafted twice.
+  is picked up by the next pass, and nothing is drafted twice. The no-touch check also reads GHL (workflow texts and
+  emails, ``ghl_touch``); when GHL cannot be read the pass makes no drafts at all (fail closed). A draftable item with
+  no cached line type is looked up first (``compliance.line_type_for_list``, daily Telnyx cap): a landline gets the
+  email draft, never an SMS.
 - ``make_morning_enrichment``: None unless the list is on, ``CLAY_API_KEY`` is set and ``LENDING_CLAY_DAILY_CAP`` > 0.
   It runs every ``ENRICH_EVERY`` from 6:00 to 7:40 AM ET: it builds the same list the digest will post and sends that
   list's gaps to Clay, so results that land by 7:40 are in the 7:47 post and later ones count the next day.
@@ -25,10 +28,12 @@ from config.settings import AppSettings
 from src.lending.consent import text_consented_phones
 from src.lending.cora_morning_digest import DIGEST_TIME, MorningListConfig
 from src.lending.morning_list.clay import ClaySettings, LiveClayRoutines, enrich_gaps
+from config.lending_morning_list import NO_TOUCH_WINDOW
 from src.lending.morning_list.drafts import (
-    DraftContext, DraftWriter, already_drafted, anthropic_writer, draft_key, morning_drafts, submit_all,
-    touched_phones, voice_examples,
+    DraftContext, DraftWriter, LineTypeOf, already_drafted, anthropic_writer, draft_key, morning_drafts, submit_all,
+    touched_phones, voice_examples, with_line_types,
 )
+from src.lending.morning_list.ghl_touch import GhlTouched, ghl_touch_reader
 from src.lending.morning_list.items import build
 from src.lending.morning_list.read import LinkConfig, read_candidates
 from src.lending.morning_list.time import ET
@@ -61,20 +66,31 @@ def _stuck_deals(db: Session, now: datetime):
 def list_config(settings: AppSettings) -> MorningListConfig:
     return MorningListConfig(size=settings.lending_morning_list_size, lead_days=settings.lending_morning_list_lead_days,
                              david_user_id=settings.lending_david_slack_user_id, stuck_deals=_stuck_deals,
+                             fee_ranking=settings.lending_fee_ranking_enabled,
                              links=LinkConfig(ghl_app_url=settings.lending_ghl_app_url,
                                               ghl_location_id=settings.lending_ghl_location_id or ""))
 
 
 def make_morning_drafts(engine: Engine, settings: AppSettings, *, gate=None, messages_client=None,
                         approvals_channel: str = "", writer: Optional[DraftWriter] = None,
-                        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
-                        ) -> Optional[Callable[[], Any]]:
+                        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                        ghl_touched: Optional[GhlTouched] = None,
+                        line_type_of: Optional[LineTypeOf] = None) -> Optional[Callable[[], Any]]:
     if not (settings.lending_morning_list_enabled and settings.lending_morning_drafts_enabled):
         return None
     if gate is None or (writer is None and messages_client is None):
         logger.error("[morning-list] drafts are on but Cora has no send gate or model client; no drafts")
         return None
     writer = writer or anthropic_writer(messages_client, settings.lending_cora_model)
+    if ghl_touched is None:
+        from src.lending.ghl_account import lending_ghl_account
+
+        ghl_touched = ghl_touch_reader(lending_ghl_account())
+    if line_type_of is None:
+        from src.lending.compliance import line_type_for_list
+
+        def line_type_of(db: Session, phone: str, now: datetime) -> Optional[str]:
+            return line_type_for_list(db, phone, now=now)
     config = list_config(settings)
     start = parse_time(settings.lending_morning_digest_time)
     last_run: list[datetime] = []
@@ -92,11 +108,16 @@ def make_morning_drafts(engine: Engine, settings: AppSettings, *, gate=None, mes
                                             stuck_deals=config.stuck_deals)
             items = build(candidates, size=config.size)
             done = already_drafted(db, [draft_key(now, i) for i in items])
-            items = [i for i in items if draft_key(now, i) not in done]
+            items = with_line_types(db, [i for i in items if draft_key(now, i) not in done], now, line_type_of)
             phones = sorted({i.phone for i in items if i.phone})
             recent, open_drafts = touched_phones(db, phones, now)
             consented = text_consented_phones(db, phones)
             examples = voice_examples(db)
+        try:
+            recent |= ghl_touched(phones, now - NO_TOUCH_WINDOW)
+        except Exception as exc:  # class only: GHL errors can echo request detail
+            logger.error("[morning-list] GHL messages not read (%s); no drafts this pass", type(exc).__name__)
+            return 0
         drafts = morning_drafts(items, writer, DraftContext(
             now=now, text_consent=consented.__contains__, recently_contacted=recent, open_drafts=open_drafts,
             examples=examples))

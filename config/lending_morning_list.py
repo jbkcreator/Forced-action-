@@ -1,7 +1,8 @@
 """R1 1.3 morning list ("Today's list" in Cora's morning digest): reason codes, owners, tiers and limits.
 
-Decisions: release1-task/1.3-GRILL-DECISIONS.md. Ranking is the fixed tier order below, not expected fee
-(config/lending_money_model.py stays unused until the client gives the numbers).
+Decisions: release1-task/1.3-GRILL-DECISIONS.md. The list's items are chosen in the fixed tier order below. With
+LENDING_FEE_RANKING_ENABLED (G2c, default off) the chosen items below the pinned stuck/active deals are shown by
+expected fee per Josh hour (config/lending_money_model.py), labelled as estimates while any input is one.
 """
 from __future__ import annotations
 
@@ -39,6 +40,10 @@ MOBILE_REQUIRED = frozenset({COLD_TOP})
 # type (no Tracerfy scrub), so unknown stays listed, flagged; 0.11's send gate still checks before any text.
 KNOWN_NON_MOBILE_DROPPED = frozenset({NEW_WARM_LEAD})
 MOBILE_LINE_TYPE = "mobile"  # lending.contacts.line_type, compared lower-cased (Tracerfy writes "Mobile")
+# Line types a morning draft may go to by SMS (the 0.11 send gate's SMS_LINE_TYPES_ALLOWED); any other known type
+# (landline) gets the email draft. R1 1.3 G4: a draftable list lead with no cached type is looked up when the list is
+# built (compliance.line_type_for_list: same cache and daily Telnyx cap as the send gate).
+SMS_LINE_TYPES = frozenset({"mobile", "voip"})
 
 # Reasons that can get a morning draft (D8): consented warm leads and callbacks only.
 DRAFTABLE = frozenset({NEW_WARM_LEAD, CALLBACK})
@@ -55,6 +60,11 @@ ACTIVE_STAGES_LATEST_FIRST: tuple[str, ...] = (
 )
 
 BRIEF_MAX_CHARS = 160
+
+# G2c fee ranking: these stay on top in tier order; the rest are shown by expected fee per Josh hour.
+FEE_PINNED = frozenset({CLOSING_BLOCKER, ACTIVE_DEAL})
+FEE_RANKED_ESTIMATED = "Ranked by estimated fee (estimates, waiting on client confirmation)"
+FEE_RANKED_MEASURED = "Ranked by expected fee per Josh hour"
 
 # Template fallback when the LLM draft fails or quotes a number (D18). No rates, points, fees or amounts.
 FALLBACK_SMS = ("Hi {first_name}, this is Josh with Next Deal Lending. Following up on your loan request: "
